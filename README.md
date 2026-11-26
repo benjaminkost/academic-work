@@ -7,9 +7,9 @@
    - **Right Sidebar View**: Browse matching questions in a dedicated right-sidebar panel with native Markdown & LaTeX rendering, collapsible answer previews (`▸` / `▾`), live search, and one-click jump to the exact line in the source note (opening in the main editor while keeping the sidebar open).
    - **Generate Note from Template**: Compile matching questions into a new note using any template from your vault, resolving Templater expressions (`<% tp.date.now(...) %>`, `<% tp.file.title.split(" - ")[1] %>`, `<% tp.file.title %>`) and inserting the questions directly below the YAML frontmatter.
 
-2. **Split Note into Atomic Notes (+ Automatic PDF Footnotes)**
+2. **Split Note into Atomic Notes**
    - Splits a long lecture or reading note into atomic notes along its Markdown headings (`#` to `######`).
-   - Automatically links parent headings in the `up` frontmatter property, supports keyword-specific templates (e.g. for exercises or definitions), renumbers footnotes per atomic note, and optionally converts all `[[file.pdf#page=X]]` wikilinks into numbered footnotes (`[^1]` + `[^1]: [[file.pdf#page=X]]`).
+   - Automatically links parent headings in the `up` frontmatter property, supports keyword-specific templates (e.g. for exercises or definitions), and renumbers footnotes per atomic note.
 
 3. **Keep Overarching Topic Note & Split Sub-Notes**
    - Keeps the active note as the overarching parent topic (`up`) while extracting headings up to a chosen heading level (`H1`–`H6`) into atomic child notes.
@@ -33,8 +33,7 @@
 | **Academic Work: Find [!question] callouts (Sidebar or Note)** | Opens the filter & note-generation modal for `> [!question]` callouts. |
 | **Academic Work: Open [!question] callouts sidebar** | Opens or reveals the interactive questions panel in the right sidebar. |
 | **Academic Work: Insert PDF page footnote** | Inserts a `[[file.pdf#page=X]]` footnote from `# Quellen` / `# Sources` (or falls back to a standard footnote). |
-| **Academic Work: Split note into atomic notes (with PDF footnotes)** | Splits the active note into atomic notes and converts PDF links to footnotes. |
-| **Academic Work: Split note into atomic notes** | Splits the active note into atomic notes without converting PDF links. |
+| **Academic Work: Split note into atomic notes** | Splits the active note into atomic notes along its headings. |
 | **Academic Work: Keep overarching note & split sub-notes** | Splits sub-headings into child notes while keeping the current note as overarching `up` note. |
 | **Academic Work: Batch-create notes from template** | Opens the batch creation modal (Name List or Numbered Series). |
 

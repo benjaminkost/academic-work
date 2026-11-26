@@ -82,13 +82,12 @@ assert.strictEqual(typeof AcademicWorkPlugin, "function");
     const plugin = new AcademicWorkPlugin(mockApp, manifest);
     await plugin.onload();
 
-    // Verify all 8 commands are registered
+    // Verify all 7 commands are registered
     const cmdIds = plugin._commands.map(c => c.id);
     assert.deepStrictEqual(cmdIds, [
         "find-question-callouts",
         "open-question-callouts-sidebar",
         "insert-pdf-footnote",
-        "create-atomic-notes-with-footnotes",
         "create-atomic-notes",
         "create-overarching-atomic-notes",
         "bulk-create-notes-with-template",

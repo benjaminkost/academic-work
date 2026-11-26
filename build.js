@@ -16,7 +16,6 @@ const coreFiles = [
     "findQuestionCallouts.js",
     "insertPdfFootnote.js",
     "createAtomicNotes.js",
-    "createAtomicNotesWithFootnotes.js",
     "createOverArchingNoteWithAtomicNotes.js",
     "createNumberedNotesWithTemplate.js"
 ];

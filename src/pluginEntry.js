@@ -14,7 +14,6 @@ const {
 const findQuestionCalloutsMod = require("./cores/findQuestionCallouts.js");
 const insertPdfFootnoteMod = require("./cores/insertPdfFootnote.js");
 const createAtomicNotesMod = require("./cores/createAtomicNotes.js");
-const createAtomicNotesWithFootnotesMod = require("./cores/createAtomicNotesWithFootnotes.js");
 const createOverArchingMod = require("./cores/createOverArchingNoteWithAtomicNotes.js");
 const createNumberedNotesMod = require("./cores/createNumberedNotesWithTemplate.js");
 
@@ -246,11 +245,6 @@ function createNativeTpAdapter(app, plugin) {
         },
         user: {
             createAtomicNotes: (tpCtx, opts) => createAtomicNotesMod(tpCtx || tp, {
-                templateFolder: resolveEffectiveTemplateFolder(app, plugin.settings.templateFolder),
-                targetFolder: plugin.settings.defaultTargetFolder,
-                ...opts
-            }),
-            createAtomicNotesWithFootnotes: (tpCtx, opts) => createAtomicNotesWithFootnotesMod(tpCtx || tp, {
                 templateFolder: resolveEffectiveTemplateFolder(app, plugin.settings.templateFolder),
                 targetFolder: plugin.settings.defaultTargetFolder,
                 ...opts
@@ -731,22 +725,7 @@ class AcademicWorkPlugin extends Plugin {
             }
         });
 
-        // 4. Split into Atomic Notes + Automatic PDF Footnotes
-        this.addCommand({
-            id: "create-atomic-notes-with-footnotes",
-            name: "Atomare Notizen + automatische PDF-Fußnoten erstellen",
-            callback: async () => {
-                const tp = createNativeTpAdapter(this.app, this);
-                const stopHeadings = this.getStopHeadingsList();
-                await createAtomicNotesWithFootnotesMod(tp, {
-                    templateFolder: this.getEffectiveTemplateFolder(),
-                    targetFolder: this.settings.defaultTargetFolder,
-                    stopHeadings
-                });
-            }
-        });
-
-        // 5. Split into Atomic Notes (standard)
+        // 4. Split into Atomic Notes (standard)
         this.addCommand({
             id: "create-atomic-notes",
             name: "Atomare Notizen aus Überschriften erstellen",
@@ -865,7 +844,6 @@ module.exports.cores = {
     findQuestionCallouts: findQuestionCalloutsMod,
     insertPdfFootnote: insertPdfFootnoteMod,
     createAtomicNotes: createAtomicNotesMod,
-    createAtomicNotesWithFootnotes: createAtomicNotesWithFootnotesMod,
     createOverArchingNoteWithAtomicNotes: createOverArchingMod,
     createNumberedNotesWithTemplate: createNumberedNotesMod
 };
