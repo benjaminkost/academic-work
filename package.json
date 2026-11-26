@@ -1,6 +1,6 @@
 {
   "name": "academic-work",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Academic note workflows for Obsidian: question callout finder & sidebar, atomic note splitter with automatic PDF footnotes, overarching note splitter, batch template note creator, and PDF page footnotes.",
   "main": "main.js",
   "scripts": {

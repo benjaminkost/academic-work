@@ -17,12 +17,13 @@
  */
 
 /**
- * Extracts all unique sources (PDFs, web/Markdown links, internal wikilinks, and plain-text references)
- * from the '# Quellen' / '# Sources' section of a note, including both bullet points and existing
- * footnote definitions below them.
+ * Extracts all unique link sources (Markdown links, bare HTTP/HTTPS URLs) and wikilinks
+ * that have a file-type suffix (e.g. `.pdf`, `.pptx`, `.png`, `.mp4`, `.epub`, `.docx`, `.md`)
+ * from the '# Quellen' / '# Sources' section of a note, including both bullet points and
+ * existing footnote definitions below them.
  *
  * @param {string} content - Full text of the Markdown note.
- * @returns {Array<{ type: "pdf"|"link"|"wikilink"|"text", key: string, label: string, raw: string, pdfName?: string }>}
+ * @returns {Array<{ type: "pdf"|"file"|"link", key: string, label: string, raw: string, pdfName?: string, fileName?: string }>}
  */
 function extractSourcesFromQuellen(content) {
     if (!content || typeof content !== "string") {
@@ -40,11 +41,12 @@ function extractSourcesFromQuellen(content) {
         sources.push(src);
     };
 
-    const wikilinkPdfRegex = /(?:\\\[|\[){2}([^\]\r\n|#]+?\.pdf)(?:#[^\]\r\n|]+)?(?:\|[^\]\r\n]*)?(?:\\\]|\]){2}/gi;
+    // Wikilink (normal or escaped) whose target ends with a file extension like .pdf, .pptx, .mp4, .png, .md
+    // Extension must start with a letter so numeric headings like [[Aufgabe 11.1]] are not matched.
+    const fileWikilinkRegex = /(?:\\\[|\[){2}([^\]\r\n|#]+?\.[a-zA-Z][a-zA-Z0-9]{0,7})(?:#[^\]\r\n|]+)?(?:\|([^\]\r\n]*))?(?:\\\]|\]){2}/g;
     const plainPdfRegex = /(?:^|\s*[-*]\s+|\s+|:\s*)([^\s\[\]\(\)<>"'#|*?:]+\.pdf)(?!\s*\]\])(?!\s*\\\]\\\])/gi;
     const mdLinkRegex = /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/gi;
     const bareUrlRegex = /(https?:\/\/[^\s<>)\]]+)/gi;
-    const genericWikilinkRegex = /\[\[([^\]\r\n]+)\]\]/g;
 
     while ((match = quellenHeadingRegex.exec(content)) !== null) {
         const headingLevel = match[1].length;
@@ -67,7 +69,6 @@ function extractSourcesFromQuellen(content) {
             if (/^\s*#{1,6}\s+/.test(rawLine)) continue;
             if (/^\s*[-*_]{3,}\s*$/.test(rawLine)) continue;
 
-            // Strip bullet markers (-, *, +, 1.) or footnote prefix ([^1]:)
             const cleaned = rawLine
                 .replace(/^\s*\[\^[\w-]+\]:\s*/, "")
                 .replace(/^\s*(?:[-*+]|\d+[.)])\s+/, "")
@@ -75,49 +76,44 @@ function extractSourcesFromQuellen(content) {
 
             if (!cleaned) continue;
 
-            let matchedStructured = false;
-
-            // 1. PDF Wikilinks
-            wikilinkPdfRegex.lastIndex = 0;
-            let wlPdf;
-            while ((wlPdf = wikilinkPdfRegex.exec(cleaned)) !== null) {
-                const pdfName = wlPdf[1].trim();
-                if (pdfName) {
-                    addSource({
-                        type: "pdf",
-                        key: `pdf:${pdfName.toLowerCase()}`,
-                        label: pdfName,
-                        raw: `[[${pdfName}]]`,
-                        pdfName
-                    });
-                    matchedStructured = true;
-                }
+            // 1. Wikilinks with a file extension (e.g. [[file.pdf]], [[slides.pptx#page=3]], [[video.mp4|Vorlesung]])
+            fileWikilinkRegex.lastIndex = 0;
+            let wlFile;
+            while ((wlFile = fileWikilinkRegex.exec(cleaned)) !== null) {
+                const fileName = wlFile[1].trim();
+                const alias = (wlFile[2] || "").trim();
+                if (!fileName) continue;
+                const isPdf = /\.pdf$/i.test(fileName);
+                addSource({
+                    type: isPdf ? "pdf" : "file",
+                    key: `file:${fileName.toLowerCase()}`,
+                    label: alias ? `${alias} (${fileName})` : fileName,
+                    raw: alias ? `[[${fileName}|${alias}]]` : `[[${fileName}]]`,
+                    ...(isPdf ? { pdfName: fileName } : { fileName })
+                });
             }
 
             // 2. Unbracketed PDF filenames
-            const withoutPdfWikilinks = cleaned.replace(wikilinkPdfRegex, " ");
+            const withoutFileWikilinks = cleaned.replace(fileWikilinkRegex, " ");
             plainPdfRegex.lastIndex = 0;
             let plainPdf;
-            while ((plainPdf = plainPdfRegex.exec(withoutPdfWikilinks)) !== null) {
+            while ((plainPdf = plainPdfRegex.exec(withoutFileWikilinks)) !== null) {
                 const pdfName = plainPdf[1].trim();
                 if (pdfName) {
                     addSource({
                         type: "pdf",
-                        key: `pdf:${pdfName.toLowerCase()}`,
+                        key: `file:${pdfName.toLowerCase()}`,
                         label: pdfName,
                         raw: `[[${pdfName}]]`,
                         pdfName
                     });
-                    matchedStructured = true;
                 }
             }
-
-            if (matchedStructured) continue;
 
             // 3. Markdown links [Title](https://...)
             mdLinkRegex.lastIndex = 0;
             let mdLink;
-            while ((mdLink = mdLinkRegex.exec(cleaned)) !== null) {
+            while ((mdLink = mdLinkRegex.exec(withoutFileWikilinks)) !== null) {
                 const title = mdLink[1].trim();
                 const url = mdLink[2].trim();
                 addSource({
@@ -126,57 +122,22 @@ function extractSourcesFromQuellen(content) {
                     label: title ? `${title} (${url})` : url,
                     raw: `[${title}](${url})`
                 });
-                matchedStructured = true;
             }
-            if (matchedStructured) continue;
 
-            // 4. Bare URLs
+            // 4. Bare URLs (excluding those already inside Markdown links)
+            const withoutMdLinks = withoutFileWikilinks.replace(mdLinkRegex, " ");
             bareUrlRegex.lastIndex = 0;
             let urlMatch;
-            while ((urlMatch = bareUrlRegex.exec(cleaned)) !== null) {
+            while ((urlMatch = bareUrlRegex.exec(withoutMdLinks)) !== null) {
                 const url = urlMatch[1].replace(/[.,;]+$/, "").trim();
-                addSource({
-                    type: "link",
-                    key: `url:${url.toLowerCase()}`,
-                    label: url,
-                    raw: url
-                });
-                matchedStructured = true;
-            }
-            if (matchedStructured) continue;
-
-            // 5. Internal Obsidian Wikilinks (non-PDF notes)
-            genericWikilinkRegex.lastIndex = 0;
-            let wlMatch;
-            while ((wlMatch = genericWikilinkRegex.exec(cleaned)) !== null) {
-                const inner = wlMatch[1].trim();
-                const [targetWithAnchor, aliasPart] = inner.split("|");
-                const targetBase = targetWithAnchor.split("#")[0].trim();
-                const alias = (aliasPart || "").trim();
-                if (targetBase) {
+                if (url) {
                     addSource({
-                        type: "wikilink",
-                        key: `wl:${targetBase.toLowerCase()}`,
-                        label: alias ? `${alias} (${targetBase})` : targetBase,
-                        raw: `[[${inner}]]`
+                        type: "link",
+                        key: `url:${url.toLowerCase()}`,
+                        label: url,
+                        raw: url
                     });
-                    matchedStructured = true;
                 }
-            }
-            if (matchedStructured) continue;
-
-            // 6. General plain-text source (e.g. textbook, lecture, citation)
-            // Strip trailing page suffix like ", S. 12" or "(S. 12)" for clean base citation & deduplication
-            const baseText = cleaned
-                .replace(/(?:,\s*|\s*\()(?:S\.|Seite|p\.|pp\.)\s*[0-9a-zA-Z\-–]+\)?\s*$/i, "")
-                .trim();
-            if (baseText) {
-                addSource({
-                    type: "text",
-                    key: `txt:${baseText.toLowerCase()}`,
-                    label: baseText,
-                    raw: baseText
-                });
             }
         }
     }
