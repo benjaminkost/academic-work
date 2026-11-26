@@ -1,0 +1,131 @@
+/* ==========================================================================
+   Academic Work — Obsidian Community Plugin Styles
+   Uses native Obsidian CSS variables (Light & Dark theme compatible)
+   ========================================================================== */
+
+.academic-work-sidebar-root {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 0;
+    height: 100%;
+    min-height: 0;
+    width: 100%;
+    overflow: hidden;
+    background: var(--background-secondary);
+    color: var(--text-normal);
+    font-family: var(--font-interface);
+    box-sizing: border-box;
+}
+
+.academic-work-sidebar-header {
+    flex-shrink: 0;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--background-modifier-border);
+    background: var(--background-primary);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    box-sizing: border-box;
+}
+
+.academic-work-sidebar-list {
+    flex: 1 1 0;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    padding: 10px 10px 20px 10px;
+    display: block;
+    box-sizing: border-box;
+}
+
+.academic-work-question-card {
+    display: block;
+    flex-shrink: 0;
+    width: 100%;
+    margin-bottom: 8px;
+    border: 1px solid var(--background-modifier-border);
+    border-radius: var(--radius-m, 6px);
+    background: var(--background-primary);
+    box-sizing: border-box;
+}
+
+.academic-work-question-card-header {
+    padding: 8px 10px;
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    box-sizing: border-box;
+}
+
+.academic-work-question-title p {
+    margin: 0;
+}
+
+.academic-work-question-body {
+    padding: 8px 10px 10px 14px;
+    border-top: 1px solid var(--background-modifier-border);
+    background: var(--background-secondary);
+    font-size: 0.84em;
+    line-height: 1.45;
+    overflow-x: auto;
+    overflow-wrap: break-word;
+    border-radius: 0 0 var(--radius-m, 6px) var(--radius-m, 6px);
+    box-sizing: border-box;
+}
+
+.academic-work-modal-section {
+    background: var(--background-secondary);
+    border: 1px solid var(--background-modifier-border);
+    border-radius: var(--radius-m, 6px);
+    padding: 11px 13px;
+    margin-bottom: 10px;
+    box-sizing: border-box;
+}
+
+.academic-work-modal-grid-2 {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+}
+
+.academic-work-input,
+.academic-work-select,
+.academic-work-textarea {
+    width: 100%;
+    padding: 6px 9px;
+    border-radius: var(--input-radius, 5px);
+    border: 1px solid var(--background-modifier-border);
+    background: var(--background-modifier-form-field, var(--background-primary));
+    color: var(--text-normal);
+    font-size: 0.9em;
+    box-sizing: border-box;
+}
+
+.academic-work-textarea {
+    min-height: 110px;
+    resize: vertical;
+    font-family: var(--font-monospace, monospace);
+}
+
+.academic-work-btn {
+    padding: 6px 13px;
+    border-radius: var(--button-radius, 5px);
+    border: 1px solid var(--background-modifier-border);
+    background: var(--interactive-normal, var(--background-primary));
+    color: var(--text-normal);
+    cursor: pointer;
+    font-size: 0.88em;
+    font-weight: 500;
+}
+
+.academic-work-btn-primary {
+    padding: 6px 14px;
+    border-radius: var(--button-radius, 5px);
+    border: none;
+    background: var(--interactive-accent);
+    color: var(--text-on-accent, #ffffff);
+    cursor: pointer;
+    font-size: 0.88em;
+    font-weight: 600;
+}
