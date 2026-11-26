@@ -7,6 +7,7 @@ const {
     Setting,
     Modal,
     FuzzySuggestModal,
+    AbstractInputSuggest,
     ItemView,
     Notice
 } = obsidian;
@@ -616,8 +617,64 @@ class AcademicBatchCreateModal extends Modal {
 }
 
 // ============================================================================
-// 4. PLUGIN SETTINGS TAB
+// 4. FOLDER INPUT SUGGESTER & PLUGIN SETTINGS TAB
 // ============================================================================
+
+const BaseInputSuggest = typeof AbstractInputSuggest === "function" ? AbstractInputSuggest : class {};
+
+class FolderInputSuggest extends BaseInputSuggest {
+    constructor(app, inputEl, onSelectFolder) {
+        super(app, inputEl);
+        this.app = app;
+        this.inputEl = inputEl;
+        this.onSelectFolder = onSelectFolder;
+    }
+
+    getSuggestions(query) {
+        const q = String(query || "").trim().toLowerCase();
+        const loaded = (this.app?.vault && typeof this.app.vault.getAllLoadedFiles === "function")
+            ? this.app.vault.getAllLoadedFiles()
+            : [];
+        const folders = loaded
+            .filter(f => f && Array.isArray(f.children))
+            .map(f => (f.path === "/" ? "" : f.path))
+            .filter(p => p.length > 0)
+            .sort((a, b) => a.localeCompare(b, "de"));
+        return folders.filter(p => !q || p.toLowerCase().includes(q)).slice(0, 60);
+    }
+
+    renderSuggestion(folderPath, el) {
+        if (el && typeof el.setText === "function") {
+            el.setText(folderPath);
+        } else if (el) {
+            el.textContent = folderPath;
+        }
+    }
+
+    selectSuggestion(folderPath) {
+        if (this.inputEl) {
+            this.inputEl.value = folderPath;
+            if (typeof this.inputEl.trigger === "function") {
+                this.inputEl.trigger("input");
+            }
+        }
+        if (typeof this.onSelectFolder === "function") {
+            this.onSelectFolder(folderPath);
+        }
+        if (typeof this.close === "function") {
+            this.close();
+        }
+    }
+}
+
+function attachFolderSuggest(app, inputEl, onSelectFolder) {
+    if (!inputEl || typeof AbstractInputSuggest !== "function") return null;
+    try {
+        return new FolderInputSuggest(app, inputEl, onSelectFolder);
+    } catch (_) {
+        return null;
+    }
+}
 
 class AcademicWorkSettingTab extends PluginSettingTab {
     constructor(app, plugin) {
@@ -634,24 +691,36 @@ class AcademicWorkSettingTab extends PluginSettingTab {
         new Setting(containerEl)
             .setName("Template-Ordner")
             .setDesc("Relativer Pfad im Vault zu deinen Notiz-Templates (leer = automatische Erkennung aus Templater/Obsidian).")
-            .addText(text => text
-                .setPlaceholder("Templates")
-                .setValue(this.plugin.settings.templateFolder)
-                .onChange(async (value) => {
-                    this.plugin.settings.templateFolder = value.trim();
+            .addText(text => {
+                text
+                    .setPlaceholder("Templates")
+                    .setValue(this.plugin.settings.templateFolder)
+                    .onChange(async (value) => {
+                        this.plugin.settings.templateFolder = value.trim();
+                        await this.plugin.saveSettings();
+                    });
+                attachFolderSuggest(this.app, text.inputEl, async (folder) => {
+                    this.plugin.settings.templateFolder = folder;
                     await this.plugin.saveSettings();
-                }));
+                });
+            });
 
         new Setting(containerEl)
             .setName("Standard-Zielordner für neue Notizen")
-            .setDesc("Leer lassen für Vault-Root oder Ordnerpfad angeben.")
-            .addText(text => text
-                .setPlaceholder("Leer = Vault-Root")
-                .setValue(this.plugin.settings.defaultTargetFolder)
-                .onChange(async (value) => {
-                    this.plugin.settings.defaultTargetFolder = value.trim();
+            .setDesc("Leer lassen für Vault-Root oder Ordnerpfad auswählen.")
+            .addText(text => {
+                text
+                    .setPlaceholder("Leer = Vault-Root")
+                    .setValue(this.plugin.settings.defaultTargetFolder)
+                    .onChange(async (value) => {
+                        this.plugin.settings.defaultTargetFolder = value.trim();
+                        await this.plugin.saveSettings();
+                    });
+                attachFolderSuggest(this.app, text.inputEl, async (folder) => {
+                    this.plugin.settings.defaultTargetFolder = folder;
                     await this.plugin.saveSettings();
-                }));
+                });
+            });
 
         new Setting(containerEl)
             .setName("Zeitstempel-Präfix standardmäßig aktivieren")
@@ -715,10 +784,10 @@ class AcademicWorkPlugin extends Plugin {
             }
         });
 
-        // 3. Insert PDF page footnote (with standard footnote fallback)
+        // 3. Insert source / PDF footnote (with standard footnote fallback)
         this.addCommand({
             id: "insert-pdf-footnote",
-            name: "PDF-Seiten-Fußnote einfügen (mit Standard-Fußnoten-Fallback)",
+            name: "Quellen- / PDF-Fußnote einfügen (mit Standard-Fußnoten-Fallback)",
             callback: async () => {
                 const tp = createNativeTpAdapter(this.app, this);
                 await insertPdfFootnoteMod(tp);
@@ -838,6 +907,7 @@ module.exports.AcademicWorkPlugin = AcademicWorkPlugin;
 module.exports.AcademicQuestionCalloutsView = AcademicQuestionCalloutsView;
 module.exports.AcademicBatchCreateModal = AcademicBatchCreateModal;
 module.exports.AcademicWorkSettingTab = AcademicWorkSettingTab;
+module.exports.FolderInputSuggest = FolderInputSuggest;
 module.exports.createNativeTpAdapter = createNativeTpAdapter;
 module.exports.VIEW_TYPE_QUESTIONS = VIEW_TYPE_QUESTIONS;
 module.exports.cores = {

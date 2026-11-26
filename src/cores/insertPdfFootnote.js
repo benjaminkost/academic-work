@@ -17,6 +17,174 @@
  */
 
 /**
+ * Extracts all unique sources (PDFs, web/Markdown links, internal wikilinks, and plain-text references)
+ * from the '# Quellen' / '# Sources' section of a note, including both bullet points and existing
+ * footnote definitions below them.
+ *
+ * @param {string} content - Full text of the Markdown note.
+ * @returns {Array<{ type: "pdf"|"link"|"wikilink"|"text", key: string, label: string, raw: string, pdfName?: string }>}
+ */
+function extractSourcesFromQuellen(content) {
+    if (!content || typeof content !== "string") {
+        return [];
+    }
+
+    const quellenHeadingRegex = /^(#{1,6})\s+(?:Quellen|Sources)\b/gmi;
+    const sources = [];
+    const seenKeys = new Set();
+    let match;
+
+    const addSource = (src) => {
+        if (!src || !src.key || seenKeys.has(src.key)) return;
+        seenKeys.add(src.key);
+        sources.push(src);
+    };
+
+    const wikilinkPdfRegex = /(?:\\\[|\[){2}([^\]\r\n|#]+?\.pdf)(?:#[^\]\r\n|]+)?(?:\|[^\]\r\n]*)?(?:\\\]|\]){2}/gi;
+    const plainPdfRegex = /(?:^|\s*[-*]\s+|\s+|:\s*)([^\s\[\]\(\)<>"'#|*?:]+\.pdf)(?!\s*\]\])(?!\s*\\\]\\\])/gi;
+    const mdLinkRegex = /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/gi;
+    const bareUrlRegex = /(https?:\/\/[^\s<>)\]]+)/gi;
+    const genericWikilinkRegex = /\[\[([^\]\r\n]+)\]\]/g;
+
+    while ((match = quellenHeadingRegex.exec(content)) !== null) {
+        const headingLevel = match[1].length;
+        const startIndex = match.index + match[0].length;
+        const remainingText = content.slice(startIndex);
+
+        const sectionEndRegex = new RegExp(`^#{1,${headingLevel}}\\s+`, "m");
+        const endMatch = sectionEndRegex.exec(remainingText);
+        const quellenSectionText = endMatch ? remainingText.slice(0, endMatch.index) : remainingText;
+
+        const lines = quellenSectionText.split(/\r?\n/);
+        let inFence = false;
+
+        for (const rawLine of lines) {
+            if (/^\s*(```|~~~)/.test(rawLine)) {
+                inFence = !inFence;
+                continue;
+            }
+            if (inFence) continue;
+            if (/^\s*#{1,6}\s+/.test(rawLine)) continue;
+            if (/^\s*[-*_]{3,}\s*$/.test(rawLine)) continue;
+
+            // Strip bullet markers (-, *, +, 1.) or footnote prefix ([^1]:)
+            const cleaned = rawLine
+                .replace(/^\s*\[\^[\w-]+\]:\s*/, "")
+                .replace(/^\s*(?:[-*+]|\d+[.)])\s+/, "")
+                .trim();
+
+            if (!cleaned) continue;
+
+            let matchedStructured = false;
+
+            // 1. PDF Wikilinks
+            wikilinkPdfRegex.lastIndex = 0;
+            let wlPdf;
+            while ((wlPdf = wikilinkPdfRegex.exec(cleaned)) !== null) {
+                const pdfName = wlPdf[1].trim();
+                if (pdfName) {
+                    addSource({
+                        type: "pdf",
+                        key: `pdf:${pdfName.toLowerCase()}`,
+                        label: pdfName,
+                        raw: `[[${pdfName}]]`,
+                        pdfName
+                    });
+                    matchedStructured = true;
+                }
+            }
+
+            // 2. Unbracketed PDF filenames
+            const withoutPdfWikilinks = cleaned.replace(wikilinkPdfRegex, " ");
+            plainPdfRegex.lastIndex = 0;
+            let plainPdf;
+            while ((plainPdf = plainPdfRegex.exec(withoutPdfWikilinks)) !== null) {
+                const pdfName = plainPdf[1].trim();
+                if (pdfName) {
+                    addSource({
+                        type: "pdf",
+                        key: `pdf:${pdfName.toLowerCase()}`,
+                        label: pdfName,
+                        raw: `[[${pdfName}]]`,
+                        pdfName
+                    });
+                    matchedStructured = true;
+                }
+            }
+
+            if (matchedStructured) continue;
+
+            // 3. Markdown links [Title](https://...)
+            mdLinkRegex.lastIndex = 0;
+            let mdLink;
+            while ((mdLink = mdLinkRegex.exec(cleaned)) !== null) {
+                const title = mdLink[1].trim();
+                const url = mdLink[2].trim();
+                addSource({
+                    type: "link",
+                    key: `url:${url.toLowerCase()}`,
+                    label: title ? `${title} (${url})` : url,
+                    raw: `[${title}](${url})`
+                });
+                matchedStructured = true;
+            }
+            if (matchedStructured) continue;
+
+            // 4. Bare URLs
+            bareUrlRegex.lastIndex = 0;
+            let urlMatch;
+            while ((urlMatch = bareUrlRegex.exec(cleaned)) !== null) {
+                const url = urlMatch[1].replace(/[.,;]+$/, "").trim();
+                addSource({
+                    type: "link",
+                    key: `url:${url.toLowerCase()}`,
+                    label: url,
+                    raw: url
+                });
+                matchedStructured = true;
+            }
+            if (matchedStructured) continue;
+
+            // 5. Internal Obsidian Wikilinks (non-PDF notes)
+            genericWikilinkRegex.lastIndex = 0;
+            let wlMatch;
+            while ((wlMatch = genericWikilinkRegex.exec(cleaned)) !== null) {
+                const inner = wlMatch[1].trim();
+                const [targetWithAnchor, aliasPart] = inner.split("|");
+                const targetBase = targetWithAnchor.split("#")[0].trim();
+                const alias = (aliasPart || "").trim();
+                if (targetBase) {
+                    addSource({
+                        type: "wikilink",
+                        key: `wl:${targetBase.toLowerCase()}`,
+                        label: alias ? `${alias} (${targetBase})` : targetBase,
+                        raw: `[[${inner}]]`
+                    });
+                    matchedStructured = true;
+                }
+            }
+            if (matchedStructured) continue;
+
+            // 6. General plain-text source (e.g. textbook, lecture, citation)
+            // Strip trailing page suffix like ", S. 12" or "(S. 12)" for clean base citation & deduplication
+            const baseText = cleaned
+                .replace(/(?:,\s*|\s*\()(?:S\.|Seite|p\.|pp\.)\s*[0-9a-zA-Z\-–]+\)?\s*$/i, "")
+                .trim();
+            if (baseText) {
+                addSource({
+                    type: "text",
+                    key: `txt:${baseText.toLowerCase()}`,
+                    label: baseText,
+                    raw: baseText
+                });
+            }
+        }
+    }
+
+    return sources;
+}
+
+/**
  * Extracts a list of unique PDF file names referenced in the '# Quellen' / '# Sources' section
  * of a note, including both bullet points and existing footnote definitions below them.
  *
@@ -24,50 +192,9 @@
  * @returns {string[]} List of unique PDF filenames (e.g. ['lecture-notes.pdf']).
  */
 function extractPdfsFromQuellen(content) {
-    if (!content || typeof content !== "string") {
-        return [];
-    }
-
-    // Match any heading like '# Quellen', '## Quellen', '# Sources', '## Sources' (case-insensitive)
-    const quellenHeadingRegex = /^(#{1,6})\s+(?:Quellen|Sources)\b/gmi;
-    const pdfs = [];
-    let match;
-
-    while ((match = quellenHeadingRegex.exec(content)) !== null) {
-        const headingLevel = match[1].length;
-        const startIndex = match.index + match[0].length;
-        const remainingText = content.slice(startIndex);
-
-        // Section ends at the next heading of the same or higher level (includes bullet points & footnotes below)
-        const sectionEndRegex = new RegExp(`^#{1,${headingLevel}}\\s+`, "m");
-        const endMatch = sectionEndRegex.exec(remainingText);
-        const quellenSectionText = endMatch ? remainingText.slice(0, endMatch.index) : remainingText;
-
-        // 1. Wikilinks like [[filename.pdf]], [[filename.pdf#page=5]], [[filename.pdf|Alias]]
-        //    or escaped like \[\[filename.pdf\]\] (in bullet points and footnote definitions alike)
-        const wikilinkPdfRegex = /(?:\\\[|\[){2}([^\]\r\n|#]+?\.pdf)(?:#[^\]\r\n|]+)?(?:\|[^\]\r\n]*)?(?:\\\]|\]){2}/gi;
-        let wlMatch;
-        while ((wlMatch = wikilinkPdfRegex.exec(quellenSectionText)) !== null) {
-            const rawName = wlMatch[1].trim();
-            if (rawName && !pdfs.includes(rawName)) {
-                pdfs.push(rawName);
-            }
-        }
-
-        // 2. Unbracketed PDF names in bullet points or footnote definitions (e.g. "- my_document.pdf" or "[^1]: my_document.pdf")
-        //    Strip already-matched wikilinks first so filenames with spaces + '#page=...' aren't partially re-matched.
-        const textWithoutWikilinks = quellenSectionText.replace(wikilinkPdfRegex, " ");
-        const plainPdfRegex = /(?:^|\s*[-*]\s+|\s+|:\s*)([^\s\[\]\(\)<>"'#|*?:]+\.pdf)(?!\s*\]\])(?!\s*\\\]\\\])/gi;
-        let plainMatch;
-        while ((plainMatch = plainPdfRegex.exec(textWithoutWikilinks)) !== null) {
-            const rawName = plainMatch[1].trim();
-            if (rawName && !pdfs.includes(rawName)) {
-                pdfs.push(rawName);
-            }
-        }
-    }
-
-    return pdfs;
+    return extractSourcesFromQuellen(content)
+        .filter(s => s.type === "pdf" && s.pdfName)
+        .map(s => s.pdfName);
 }
 
 /**
@@ -241,57 +368,70 @@ async function insertPdfFootnote(tp, options = {}) {
     // 2. Read content (from editor if active, otherwise from vault file)
     const content = activeEditor ? activeEditor.getValue() : await app.vault.read(activeFile);
 
-    // 3. Extract PDFs from '# Quellen' / '# Sources' (including existing footnotes)
-    const pdfs = extractPdfsFromQuellen(content);
+    // 3. Extract ALL sources (PDFs, links, notes, plain text) from '# Quellen' / '# Sources' (including existing footnotes)
+    const sources = extractSourcesFromQuellen(content);
 
-    if (pdfs.length === 0) {
+    if (sources.length === 0) {
         await triggerNormalFootnoteFallback(app, activeEditor, activeFile, content);
         return;
     }
 
-    // 4. Select target PDF:
-    //    If exactly 1 PDF is found, skip suggester entirely!
-    let selectedPdf = null;
-    if (pdfs.length === 1) {
-        selectedPdf = pdfs[0];
+    // 4. Select target source:
+    //    If exactly 1 source is found, skip suggester entirely!
+    let selectedSource = null;
+    if (sources.length === 1) {
+        selectedSource = sources[0];
     } else {
         if (!tp || !tp.system || typeof tp.system.suggester !== "function") {
-            selectedPdf = pdfs[0];
+            selectedSource = sources[0];
         } else {
-            const displayNames = pdfs.map((pdf, idx) => `${idx + 1}. ${pdf}`);
-            selectedPdf = await tp.system.suggester(displayNames, pdfs, false, "PDF für Fußnote auswählen:");
-            if (!selectedPdf) {
+            const displayNames = sources.map((src, idx) => `${idx + 1}. ${src.label}`);
+            selectedSource = await tp.system.suggester(displayNames, sources, false, "Quelle für Fußnote auswählen:");
+            if (!selectedSource) {
                 // User pressed Esc / cancelled
                 return;
             }
         }
     }
 
-    // 5. Prompt for page number
-    let pageInput = null;
+    // 5. Prompt for page number (for PDFs) or optional page/note (for all other sources)
+    let extraInput = null;
     if (tp && tp.system && typeof tp.system.prompt === "function") {
-        const promptLabel = pdfs.length === 1
-            ? `Seite in ${selectedPdf}:`
-            : `Seite in ${selectedPdf}:`;
-        pageInput = await tp.system.prompt(promptLabel, "", false);
-        if (pageInput === null || pageInput === undefined) {
+        const promptLabel = selectedSource.type === "pdf"
+            ? `Seite in ${selectedSource.pdfName} (leer für ohne Seite):`
+            : `Seite / Zusatz für "${selectedSource.label}" (optional, Enter zum Überspringen):`;
+        extraInput = await tp.system.prompt(promptLabel, "", false);
+        if (extraInput === null || extraInput === undefined) {
             // User pressed Esc / cancelled
             return;
         }
     } else if (options.page) {
-        pageInput = String(options.page);
+        extraInput = String(options.page);
     }
 
-    const cleanPage = cleanPageInput(pageInput);
-    if (!cleanPage) {
-        showNotice("ℹ️ Keine Seitenzahl eingegeben. Fußnote abgebrochen.");
-        return;
-    }
-
-    // 6. Determine next available footnote index
+    // 6. Determine next available footnote index & format definition
     const nextNum = getNextFootnoteNumber(content);
     const footnoteRef = `[^${nextNum}]`;
-    const footnoteDef = `[^${nextNum}]: [[${selectedPdf}#page=${cleanPage}]]`;
+    const trimmedExtra = String(extraInput || "").trim();
+    let footnoteBody;
+
+    if (selectedSource.type === "pdf") {
+        const cleanPage = cleanPageInput(trimmedExtra);
+        footnoteBody = cleanPage
+            ? `[[${selectedSource.pdfName}#page=${cleanPage}]]`
+            : `[[${selectedSource.pdfName}]]`;
+    } else if (trimmedExtra) {
+        const cleanPage = cleanPageInput(trimmedExtra);
+        if (cleanPage && /^[0-9]+(?:\s*[-–]\s*[0-9]+)?$/.test(cleanPage)) {
+            footnoteBody = `${selectedSource.raw}, S. ${cleanPage}`;
+        } else {
+            footnoteBody = `${selectedSource.raw} (${trimmedExtra})`;
+        }
+    } else {
+        footnoteBody = selectedSource.raw;
+    }
+
+    const footnoteDef = `[^${nextNum}]: ${footnoteBody}`;
 
     // 7. Insert footnote reference at cursor and definition at document end
     if (activeEditor) {
@@ -339,10 +479,11 @@ async function insertPdfFootnote(tp, options = {}) {
         await app.vault.modify(activeFile, newContent);
     }
 
-    showNotice(`✅ Fußnote [^${nextNum}] zu '${selectedPdf}#page=${cleanPage}' eingefügt!`);
+    showNotice(`Fußnote [^${nextNum}] zu '${footnoteBody}' eingefügt.`);
 }
 
 module.exports = insertPdfFootnote;
+module.exports.extractSourcesFromQuellen = extractSourcesFromQuellen;
 module.exports.extractPdfsFromQuellen = extractPdfsFromQuellen;
 module.exports.getNextFootnoteNumber = getNextFootnoteNumber;
 module.exports.cleanPageInput = cleanPageInput;

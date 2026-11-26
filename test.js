@@ -44,6 +44,10 @@ const mockObsidian = {
         open() {}
         close() {}
     },
+    AbstractInputSuggest: class AbstractInputSuggest {
+        constructor(app, inputEl) { this.app = app; this.inputEl = inputEl; }
+        close() {}
+    },
     ItemView: class ItemView {
         constructor(leaf) { this.leaf = leaf; this.app = leaf?.app; this.containerEl = leaf?.view?.containerEl; }
     },
@@ -107,6 +111,48 @@ assert.strictEqual(typeof AcademicWorkPlugin, "function");
 
     const pdfs = cores.insertPdfFootnote.extractPdfsFromQuellen("# Sources\n- [[A.pdf]]\n\n[^1]: [[B.pdf#page=3]]");
     assert.deepStrictEqual(pdfs, ["A.pdf", "B.pdf"]);
+
+    // Verify ALL source types under # Quellen (PDFs, Markdown links, bare URLs, internal notes, plain text, footnotes)
+    const allSourcesNote = `# Thema
+Text
+
+# Quellen
+- [[Skript.pdf]]
+- [Wikipedia Gauß](https://de.wikipedia.org/wiki/Gauss)
+- https://example.org/paper
+- [[202604151104 - Raumladungsdichte|Raumladungsdichte]]
+- Griffiths, Introduction to Electrodynamics
+
+[^1]: [[Skript.pdf#page=12]]
+[^2]: Griffiths, Introduction to Electrodynamics, S. 44
+[^3]: [[WeiteresBuch.pdf#page=7]]
+`;
+    const allSources = cores.insertPdfFootnote.extractSourcesFromQuellen(allSourcesNote);
+    assert.strictEqual(allSources.length, 6, "Expected 6 deduplicated sources across all types");
+    assert.deepStrictEqual(
+        allSources.map(s => s.type),
+        ["pdf", "link", "link", "wikilink", "text", "pdf"]
+    );
+
+    // Verify FolderInputSuggest filters and selects folders
+    const folderMockApp = {
+        vault: {
+            getAllLoadedFiles: () => [
+                { path: "/", children: [] },
+                { path: "Templates", children: [] },
+                { path: "Templates/Courses", children: [] },
+                { path: "Notes", children: [] },
+                { path: "Notes/file.md" }
+            ]
+        }
+    };
+    let chosenFolder = null;
+    const fakeInput = { value: "", trigger() {} };
+    const suggest = new AcademicWorkPlugin.FolderInputSuggest(folderMockApp, fakeInput, (f) => { chosenFolder = f; });
+    assert.deepStrictEqual(suggest.getSuggestions("temp"), ["Templates", "Templates/Courses"]);
+    suggest.selectSuggestion("Templates/Courses");
+    assert.strictEqual(fakeInput.value, "Templates/Courses");
+    assert.strictEqual(chosenFolder, "Templates/Courses");
 
     const titles = cores.createNumberedNotesWithTemplate.generateNumberedTitles("Aufgabe {0n}", 1, 3);
     assert.deepStrictEqual(titles, ["Aufgabe 01", "Aufgabe 02", "Aufgabe 03"]);
