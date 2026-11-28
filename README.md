@@ -2,27 +2,27 @@
 
 **Academic Work** streamlines academic note-taking and Zettelkasten workflows in Obsidian:
 
-1. **Question Callouts Finder & Sidebar (`[!question]`)**
-   - Filter `> [!question]` callouts across your vault by **tags** (AND-combined, supports `-tag` negation), **parent topic (`up`)** (with optional recursive subtopic traversal), **creation date range (`created`)** (`heute`, `>=7d`, `>=30d`, custom `DD.MM.YYYY .. DD.MM.YYYY` or `YYYY-MM-DD`), and **answer status** (`All`, `Open / Unanswered`, `Answered` — automatically treating empty or `Contents` placeholder bodies as open).
-   - **Right Sidebar View**: Browse matching questions in a dedicated right-sidebar panel with native Markdown & LaTeX rendering, collapsible answer previews (`▸` / `▾`), live search, and one-click jump to the exact line in the source note (opening in the main editor while keeping the sidebar open).
-   - **Generate Note from Template**: Compile matching questions into a new note using any template from your vault, resolving Templater expressions (`<% tp.date.now(...) %>`, `<% tp.file.title.split(" - ")[1] %>`, `<% tp.file.title %>`) and inserting the questions directly below the YAML frontmatter.
+1. **Universal Callout Finder & Sidebar (`[!question]`, `[!warning]`, `[!note]`, custom callouts, ...)**
+   - Automatically discovers **all callout types** present in your vault with live counts and clickable filter pills (plus `-type` exclusion).
+   - Filter callouts across your vault by **callout type**, **tags** (AND-combined, supports `-tag` negation), **parent topic (`up`)** (with optional recursive subtopic traversal), **creation date range (`created`)** (`heute`, `>=7d`, `>=30d`, custom `DD.MM.YYYY .. DD.MM.YYYY` or `YYYY-MM-DD`), and **content/answer status** (`All`, `Open / Empty`, `With Content / Answered`).
+   - **Right Sidebar View**: Browse matching callouts in a dedicated right-sidebar panel with native Markdown & LaTeX rendering, callout-type badges & dropdown filter, collapsible previews (`▸` / `▾`), live search, and one-click jump to the exact line in the source note.
+   - **Generate Note from Template**: Compile matching callouts into a new note (grouped by note, `up` parent, `[!type]`, or flat list) using any template from your vault directly below YAML frontmatter.
 
-2. **Split Note into Atomic Notes**
-   - Splits a long lecture or reading note into atomic notes along its Markdown headings (`#` to `######`).
-   - Automatically links parent headings in the `up` frontmatter property, supports keyword-specific templates (e.g. for exercises or definitions), and renumbers footnotes per atomic note.
+2. **Split Note into Atomic Notes & Keep Overarching Topic Note**
+   - Splits a long lecture or reading note into atomic notes along its Markdown headings (`#` to `######`), linking parent headings in `up` and renumbering footnotes per note.
+   - Alternatively keeps the active note as the overarching parent topic (`up`) while extracting sub-headings into child notes (with `# Unterthemen` Dataview block or block transclusions).
 
-3. **Keep Overarching Topic Note & Split Sub-Notes**
-   - Keeps the active note as the overarching parent topic (`up`) while extracting headings up to a chosen heading level (`H1`–`H6`) into atomic child notes.
-   - Choose between replacing extracted text with a `# Unterthemen` Dataview block or keeping the heading structure with block transclusions (`![[Note#^id]]`).
+3. **Batch & Quick Blank Note Creation**
+   - **Template Batch Mode**: Create multiple notes from a comma- or newline-separated name list or a numbered series (`Aufgabe {n}`, `Übungsblatt {0n}`) with template, optional `up` parent topic, and timestamp prefix.
+   - **Quick Blank Notes Mode**: Rapidly create empty notes (with optional timestamp prefix and folder autocompletion) from a comma- or newline-separated list without needing a template.
 
-4. **Batch-Create Notes from Template (Name List & Numbered Series)**
-   - **Name List Mode**: Create multiple notes at once from a comma- or line-separated list of titles using a selected template, optional `up` parent topic, and optional timestamp prefix.
-   - **Numbered Series Mode**: Create an enumerated sequence of notes (e.g. `Aufgabe {n}`, `Übungsblatt {0n}`, `Name {fortlaufende Nummer}` from start to end number) with full template & `up` support.
+4. **Zettelkasten Organization & Topic PDF Export**
+   - **Move Referenced or Tagged Notes to Folder**: Collect notes referencing a chosen note in frontmatter or carrying a specific frontmatter tag (including nested sub-tags) into a target folder.
+   - **Replace `up` Link in Child Notes**: Select an existing parent note, choose affected child notes in an interactive checkbox modal, and reassign their `up` link cleanly without duplicates.
+   - **Compile Topic Summary & Outline to PDF**: Build a numbered, hierarchical Markdown document with summary, clickable table of contents (including `requires` prerequisites), releveled headings, and unified sequential footnotes, then open Obsidian's native PDF export.
 
-5. **Insert PDF Page Footnote (with Standard Footnote Fallback)**
-   - Scans `# Quellen` / `# Sources` (including bullet points and existing footnote definitions below them) for linked PDFs.
-   - If 1 PDF is found, prompts directly for the page number; if multiple PDFs are found, opens a quick fuzzy picker first, then inserts `[^N]` at the cursor and appends `[^N]: [[file.pdf#page=X]]` at the bottom of the note.
-   - If no PDFs are linked under `# Quellen` / `# Sources`, automatically falls back to Obsidian's built-in `editor:insert-footnote` command.
+5. **Insert Source / PDF Footnote (with Standard Footnote Fallback)**
+   - Scans `# Quellen` / `# Sources` for linked PDFs, media/document wikilinks with file extensions, and external URLs, inserting `[^N]` at the cursor and appending `[^N]: ...` at the bottom (with page prompt for PDFs, or fallback to `editor:insert-footnote`).
 
 ---
 
@@ -30,27 +30,30 @@
 
 | Command | Description |
 | :--- | :--- |
-| **Academic Work: Find [!question] callouts (Sidebar or Note)** | Opens the filter & note-generation modal for `> [!question]` callouts. |
-| **Academic Work: Open [!question] callouts sidebar** | Opens or reveals the interactive questions panel in the right sidebar. |
-| **Academic Work: Insert PDF page footnote** | Inserts a `[[file.pdf#page=X]]` footnote from `# Quellen` / `# Sources` (or falls back to a standard footnote). |
-| **Academic Work: Split note into atomic notes** | Splits the active note into atomic notes along its headings. |
-| **Academic Work: Keep overarching note & split sub-notes** | Splits sub-headings into child notes while keeping the current note as overarching `up` note. |
-| **Academic Work: Batch-create notes from template** | Opens the batch creation modal (Name List or Numbered Series). |
+| **Callouts suchen & filtern (Sidebar oder Note generieren)** | Opens the filter & note-generation modal for all vault callout types. |
+| **Callouts direkt in der rechten Sidebar öffnen** | Opens or reveals the interactive callouts panel in the right sidebar. |
+| **Quellen- / PDF-Fußnote einfügen** | Inserts a source or `[[file.pdf#page=X]]` footnote from `# Quellen` / `# Sources`. |
+| **Atomare Notizen aus Überschriften erstellen** | Splits the active note into atomic notes along its headings. |
+| **Oberthema-Notiz behalten & Unter-Notizen abspalten** | Splits sub-headings into child notes while keeping the current note as overarching `up` note. |
+| **Batch-Erstellung mit Template (Namensliste)** | Opens the batch creation modal in Name List mode. |
+| **Batch-Erstellung mit Template (Nummerierte Notiz-Serie)** | Opens the batch creation modal in Numbered Series mode. |
+| **Schnelle Notizerstellung ohne Template (Namensliste)** | Rapidly creates blank notes from a comma- or newline-separated list. |
+| **Referenzierende oder getaggte Notizen in Ordner verschieben** | Moves notes referencing a target note or frontmatter tag into a folder. |
+| **Themen-Zusammenfassung & Gliederung als PDF erstellen** | Compiles a hierarchical topic summary + clickable TOC and triggers PDF export. |
+| **'up'-Verlinkung in Kind-Notizen ersetzen** | Reassigns `up` frontmatter links across selected child notes via checkbox modal. |
 
 ---
 
-## Installation
+## Privacy & Vault Access
 
-### Manual / Local Vault Installation
-Copy `main.js`, `manifest.json`, and `styles.css` into your vault's plugin directory:
-```
-<Vault>/.obsidian/plugins/academic-work/
-```
-Then reload Obsidian and enable **Academic Work** under **Settings → Community plugins**.
+- **100% Local & Offline**: Academic Work makes **zero network requests**, uses **no external APIs or telemetry**, and never transmits any vault data outside Obsidian.
+- **Why `vault.getMarkdownFiles()` is used**: Features such as the vault-wide Callout Finder, `up`-link refactoring across child notes, moving notes by frontmatter tag/reference, and building hierarchical topic trees scan your local Markdown notes via Obsidian's `Vault` and `MetadataCache` APIs. Folder suggestions and template lookups scope directly to Obsidian's folder tree (`vault.getAllFolders` / `getAbstractFileByPath`) without enumerating non-Markdown attachments.
 
-### Building from Source
+## Building from Source
+
 ```bash
-node build.js
+npm ci
+npm run build
 npm test
 ```
 

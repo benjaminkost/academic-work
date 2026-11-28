@@ -304,25 +304,80 @@ function matchesCreatedFilter(createdMs, dateFilter) {
 }
 
 // ============================================================================
-// 2. [!question] CALLOUT EXTRACTION
+// 2. UNIVERSAL CALLOUT EXTRACTION (ALL CALLOUT TYPES)
 // ============================================================================
 
 /**
- * Extracts all `> [!question]` callouts (including `-`, `+`, and `|modifier` variants)
+ * Normalizes callout type filters (array of strings or `{ value, negated }` objects).
+ * Positive types are OR-combined (matching any selected callout type), while negated
+ * types (`-todo`) are excluded.
+ *
+ * @param {Array<string|{ value: string, negated?: boolean }>|null|undefined} rawFilters
+ * @returns {{ include: Set<string>, exclude: Set<string> }}
+ */
+function normalizeCalloutTypeFilters(rawFilters) {
+    const include = new Set();
+    const exclude = new Set();
+    if (!Array.isArray(rawFilters)) return { include, exclude };
+
+    for (const item of rawFilters) {
+        if (!item) continue;
+        if (typeof item === "string") {
+            let s = item.trim().replace(/^\[!|\]$/g, "").trim().toLowerCase();
+            if (!s) continue;
+            if (s.startsWith("-") || s.startsWith("!")) {
+                s = s.slice(1).replace(/^\[!|\]$/g, "").trim();
+                if (s) exclude.add(s);
+            } else {
+                include.add(s);
+            }
+        } else if (typeof item === "object" && item.value) {
+            const clean = String(item.value).trim().replace(/^\[!|\]$/g, "").trim().toLowerCase();
+            if (!clean) continue;
+            if (item.negated) exclude.add(clean);
+            else include.add(clean);
+        }
+    }
+    return { include, exclude };
+}
+
+/**
+ * Checks whether a callout type matches the normalized `{ include, exclude }` filter sets.
+ *
+ * @param {string} calloutType
+ * @param {{ include: Set<string>, exclude: Set<string> }} norm
+ * @returns {boolean}
+ */
+function matchesCalloutTypeFilter(calloutType, norm) {
+    const t = String(calloutType || "").toLowerCase();
+    if (!t) return false;
+    if (norm.exclude.size > 0 && norm.exclude.has(t)) return false;
+    if (norm.include.size > 0 && !norm.include.has(t)) return false;
+    return true;
+}
+
+/**
+ * Extracts all Obsidian callouts (`> [!type]`, `> [!type]-`, `> [!type]+`, `> [!type|meta]`)
  * from a Markdown note, ignoring fenced code blocks and inline/table mentions.
+ * Optionally filters by `options.typeFilters` / `options.calloutTypes`.
  *
  * @param {string} content - Full Markdown content of a note.
+ * @param {{ typeFilters?: Array<any>, calloutTypes?: Array<any> }} [options={}]
  * @returns {Array<{
+ *   calloutType: string,
+ *   calloutMeta: string,
  *   title: string,
  *   body: string,
  *   rawCallout: string,
  *   hasAnswer: boolean,
+ *   hasBody: boolean,
  *   line: number,
  *   foldState: string
  * }>}
  */
-function extractQuestionCallouts(content) {
+function extractCallouts(content, options = {}) {
     if (!content || typeof content !== "string") return [];
+    const normTypes = normalizeCalloutTypeFilters(options.typeFilters || options.calloutTypes || null);
     const lines = content.split(/\r?\n/);
     const results = [];
     let inFence = false;
@@ -346,21 +401,20 @@ function extractQuestionCallouts(content) {
         }
         if (inFence) continue;
 
-        // Match callout header: `> [!question]`, `> [!question]- Title`, `> [!question]+ Title`, `> [!question|meta]- Title`
-        const headerMatch = line.match(/^\s*>\s*\[!question(?:\|[^\]]*)?\]([+-])?\s*(.*)$/i);
+        // Match any callout header: `> [!type]`, `> [!type]- Title`, `> [!type]+ Title`, `> [!type|meta]- Title`
+        const headerMatch = line.match(/^\s*>\s*\[!([a-zA-Z0-9_-]+)(?:\|([^\]]*))?\]([+-])?\s*(.*)$/);
         if (!headerMatch) continue;
 
-        const foldState = headerMatch[1] || "";
-        const title = (headerMatch[2] || "").trim();
-        const rawLines = [line];
-        const bodyLines = [];
+        const calloutType = headerMatch[1].toLowerCase();
+        const calloutMeta = (headerMatch[2] || "").trim();
+        const foldState = headerMatch[3] || "";
+        const title = (headerMatch[4] || "").trim();
         let j = i + 1;
+        const bodyLines = [];
 
         while (j < lines.length) {
             const nextLine = lines[j];
             if (/^\s*>/.test(nextLine)) {
-                rawLines.push(nextLine);
-                // Strip a single leading blockquote marker `>` and at most one following space
                 bodyLines.push(nextLine.replace(/^\s*>\s?/, ""));
                 j++;
             } else {
@@ -368,7 +422,12 @@ function extractQuestionCallouts(content) {
             }
         }
 
-        // Trim leading and trailing empty lines from answer body
+        if (!matchesCalloutTypeFilter(calloutType, normTypes)) {
+            i = j - 1;
+            continue;
+        }
+
+        // Trim leading and trailing empty lines from callout body
         while (bodyLines.length > 0 && bodyLines[0].trim() === "") bodyLines.shift();
         while (bodyLines.length > 0 && bodyLines[bodyLines.length - 1].trim() === "") bodyLines.pop();
 
@@ -377,17 +436,28 @@ function extractQuestionCallouts(content) {
         const hasAnswer = trimmedBody.length > 0 && !isPlaceholderOnly;
         const body = hasAnswer ? bodyLines.join("\n") : "";
 
-        // Normalize rawCallout to collapsed `> [!question]-` for consistent output
-        const normalizedHeader = title ? `> [!question]- ${title}` : `> [!question]- Frage`;
+        // Normalize rawCallout to collapsed `> [!type]-` while preserving exact callout type & meta
+        const metaPart = calloutMeta ? `|${calloutMeta}` : "";
+        const fallbackLabel = calloutType === "question" ? "Frage" : calloutType;
+        const normalizedHeader = title
+            ? `> [!${calloutType}${metaPart}]- ${title}`
+            : `> [!${calloutType}${metaPart}]- ${fallbackLabel}`;
         const normalizedRaw = hasAnswer
             ? [normalizedHeader, ...bodyLines.map(bl => (bl.length > 0 ? `> ${bl}` : ">"))].join("\n")
             : `${normalizedHeader}\n> `;
 
+        const defaultDisplayTitle = calloutType === "question"
+            ? "(Ohne Fragetitel)"
+            : `(${calloutType})`;
+
         results.push({
-            title: title || "(Ohne Fragetitel)",
+            calloutType,
+            calloutMeta,
+            title: title || defaultDisplayTitle,
             body,
             rawCallout: normalizedRaw,
             hasAnswer,
+            hasBody: hasAnswer,
             line: i,
             foldState
         });
@@ -397,6 +467,8 @@ function extractQuestionCallouts(content) {
 
     return results;
 }
+
+const extractQuestionCallouts = extractCallouts;
 
 // ============================================================================
 // 3. VAULT METADATA INDEX + RECURSIVE `up` GRAPH + FILTERING
@@ -581,23 +653,56 @@ function filterNotesByMetadata(vaultIndex, criteria = {}) {
 }
 
 /**
- * Reads all matching notes and extracts their `[!question]` callouts, filtered by answer status.
+ * Scans all indexed notes in the vault to discover every available `[!type]` callout
+ * along with its total count, sorted by frequency descending.
+ *
+ * @param {object} app
+ * @param {object} vaultIndex
+ * @returns {Promise<Array<[string, number]>>}
+ */
+async function discoverVaultCalloutTypes(app, vaultIndex) {
+    const counts = new Map();
+    const notes = vaultIndex?.notes || [];
+    for (const note of notes) {
+        let content = "";
+        try {
+            content = typeof app.vault.cachedRead === "function"
+                ? await app.vault.cachedRead(note.file)
+                : await app.vault.read(note.file);
+        } catch (_) {
+            continue;
+        }
+        if (!content || !content.includes("[!")) continue;
+        const callouts = extractCallouts(content);
+        for (const c of callouts) {
+            counts.set(c.calloutType, (counts.get(c.calloutType) || 0) + 1);
+        }
+    }
+    return Array.from(counts.entries()).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "de"));
+}
+
+/**
+ * Reads all matching notes and extracts their callouts, filtered by callout type(s) and content/answer status.
  *
  * @param {object} app
  * @param {object} vaultIndex
  * @param {{
+ *   typeFilters?: Array<{ value: string, negated?: boolean }|string>,
+ *   calloutTypes?: Array<{ value: string, negated?: boolean }|string>,
  *   tagFilters?: Array<{ value: string, negated?: boolean }>,
  *   upFilters?: Array<{ value: string, negated?: boolean }>,
  *   upRecursive?: boolean,
  *   created?: { from?: string, to?: string, expr?: string },
  *   status?: "all"|"open"|"answered"
  * }} criteria
- * @returns {Promise<{ questions: Array<object>, matchedNotesCount: number, notesWithQuestionsCount: number }>}
+ * @returns {Promise<{ questions: Array<object>, matchedNotesCount: number, notesWithQuestionsCount: number, calloutTypeCounts: Array<[string, number]> }>}
  */
 async function collectFilteredQuestions(app, vaultIndex, criteria = {}) {
     const matchedNotes = filterNotesByMetadata(vaultIndex, criteria);
     const status = criteria.status || "all";
+    const rawTypeFilters = criteria.typeFilters || criteria.calloutTypes || [];
     const questions = [];
+    const typeCountsMap = new Map();
     let notesWithQuestionsCount = 0;
 
     for (const note of matchedNotes) {
@@ -609,10 +714,18 @@ async function collectFilteredQuestions(app, vaultIndex, criteria = {}) {
         } catch (_) {
             continue;
         }
-        if (!content || !/\[!question/i.test(content)) continue;
+        if (!content || !content.includes("[!")) continue;
 
-        const extracted = extractQuestionCallouts(content);
-        const filtered = extracted.filter(q => {
+        const extractedAllTypes = extractCallouts(content);
+        for (const item of extractedAllTypes) {
+            if (status === "open" && item.hasAnswer) continue;
+            if (status === "answered" && !item.hasAnswer) continue;
+            typeCountsMap.set(item.calloutType, (typeCountsMap.get(item.calloutType) || 0) + 1);
+        }
+
+        const normTypes = normalizeCalloutTypeFilters(rawTypeFilters);
+        const filtered = extractedAllTypes.filter(q => {
+            if (!matchesCalloutTypeFilter(q.calloutType, normTypes)) return false;
             if (status === "open") return !q.hasAnswer;
             if (status === "answered") return q.hasAnswer;
             return true;
@@ -643,10 +756,14 @@ async function collectFilteredQuestions(app, vaultIndex, criteria = {}) {
         return a.line - b.line;
     });
 
+    const calloutTypeCounts = Array.from(typeCountsMap.entries())
+        .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "de"));
+
     return {
         questions,
         matchedNotesCount: matchedNotes.length,
-        notesWithQuestionsCount
+        notesWithQuestionsCount,
+        calloutTypeCounts
     };
 }
 
@@ -666,7 +783,7 @@ function formatQuestionsMarkdown(questions, opts = {}) {
     const lines = [];
 
     if (opts.filterSummary) {
-        lines.push(`*Filter: ${opts.filterSummary} · ${questions.length} Frage${questions.length === 1 ? "" : "n"}*`);
+        lines.push(`*Filter: ${opts.filterSummary} · ${questions.length} Callout${questions.length === 1 ? "" : "s"}*`);
         lines.push("");
     }
 
@@ -682,12 +799,18 @@ function formatQuestionsMarkdown(questions, opts = {}) {
 
     const groups = new Map();
     for (const q of questions) {
-        const key = groupBy === "up" ? q.noteUpLabel : q.notePath;
+        let key = q.notePath;
+        let heading = `[[${q.noteBasename}|${q.noteTitle}]]`;
+        if (groupBy === "up") {
+            key = q.noteUpLabel;
+            heading = q.noteUpLabel;
+        } else if (groupBy === "type") {
+            key = q.calloutType || "callout";
+            heading = `[!${key}]`;
+        }
         if (!groups.has(key)) {
             groups.set(key, {
-                heading: groupBy === "up"
-                    ? q.noteUpLabel
-                    : `[[${q.noteBasename}|${q.noteTitle}]]`,
+                heading,
                 items: []
             });
         }
@@ -698,7 +821,7 @@ function formatQuestionsMarkdown(questions, opts = {}) {
         lines.push(`## ${grp.heading}`);
         lines.push("");
         for (const q of grp.items) {
-            if (groupBy === "up") {
+            if (groupBy === "up" || groupBy === "type") {
                 lines.push(`Quelle: [[${q.noteBasename}|${q.noteTitle}]]`);
             }
             lines.push(q.rawCallout);
@@ -783,13 +906,31 @@ function resolveDefaultTemplateFolder(app, configuredFolder = "") {
  * @returns {Array<{ path: string, label: string }>}
  */
 function listVaultTemplates(app, templateFolder = "") {
-    const files = (app?.vault && typeof app.vault.getMarkdownFiles === "function")
-        ? app.vault.getMarkdownFiles()
-        : [];
     const resolvedFolder = resolveDefaultTemplateFolder(app, templateFolder);
     const prefix = resolvedFolder ? `${resolvedFolder}/` : "";
+    let files = [];
+
+    if (resolvedFolder && app?.vault?.getAbstractFileByPath) {
+        const folderObj = app.vault.getAbstractFileByPath(resolvedFolder);
+        if (folderObj && Array.isArray(folderObj.children)) {
+            const stack = [...folderObj.children];
+            while (stack.length > 0) {
+                const item = stack.pop();
+                if (!item) continue;
+                if (Array.isArray(item.children)) {
+                    for (const ch of item.children) stack.push(ch);
+                } else if (item.extension === "md" || (item.path && item.path.endsWith(".md"))) {
+                    files.push(item);
+                }
+            }
+        }
+    }
+
+    if (files.length === 0 && app?.vault && typeof app.vault.getMarkdownFiles === "function") {
+        files = app.vault.getMarkdownFiles().filter(f => f && f.path && (!prefix || f.path.startsWith(prefix)));
+    }
+
     return files
-        .filter(f => f && f.path && (!prefix || f.path.startsWith(prefix)))
         .map(f => ({
             path: f.path,
             label: (prefix && f.path.startsWith(prefix) ? f.path.slice(prefix.length) : f.path).replace(/\.md$/i, "")
@@ -798,20 +939,28 @@ function listVaultTemplates(app, templateFolder = "") {
 }
 
 /**
- * Lists all folder paths in the vault (sorted).
+ * Lists all folder paths in the vault (sorted) using Obsidian's folder tree API.
  *
  * @param {object} app
  * @returns {string[]}
  */
 function listVaultFolders(app) {
     const out = new Set([""]);
-    const files = (app?.vault && typeof app.vault.getAllLoadedFiles === "function")
-        ? app.vault.getAllLoadedFiles()
-        : [];
-    for (const f of files) {
-        if (f && Array.isArray(f.children)) {
-            const p = f.path === "/" ? "" : f.path;
-            out.add(p);
+    if (app?.vault && typeof app.vault.getAllFolders === "function") {
+        for (const f of app.vault.getAllFolders(false)) {
+            if (f && f.path && f.path !== "/") out.add(f.path);
+        }
+        return Array.from(out).sort((a, b) => a.localeCompare(b, "de"));
+    }
+    const root = app?.vault && typeof app.vault.getRoot === "function" ? app.vault.getRoot() : null;
+    if (root && Array.isArray(root.children)) {
+        const stack = [...root.children];
+        while (stack.length > 0) {
+            const item = stack.pop();
+            if (item && Array.isArray(item.children)) {
+                if (item.path && item.path !== "/") out.add(item.path);
+                for (const ch of item.children) stack.push(ch);
+            }
         }
     }
     return Array.from(out).sort((a, b) => a.localeCompare(b, "de"));
@@ -1016,7 +1165,7 @@ async function generateQuestionsNote(app, tp, questions, opts = {}) {
     }
 
     if (typeof Notice !== "undefined") {
-        new Notice(`Notiz erstellt (${questions.length} Fragen): ${createdFile.path || targetPath}`, 4000);
+        new Notice(`Notiz erstellt (${questions.length} Callouts): ${createdFile.path || targetPath}`, 4000);
     }
     return createdFile;
 }
@@ -1207,7 +1356,7 @@ async function openQuestionsInRightSidebar(app, tp, payload) {
 
     const titleEl = document.createElement("div");
     titleEl.style.cssText = "font-weight: 600; font-size: 0.95em; color: var(--text-normal);";
-    titleEl.textContent = "Fragen (!question)";
+    titleEl.textContent = "Callouts";
 
     const countBadge = document.createElement("span");
     countBadge.style.cssText = "font-size: 0.78em; color: var(--text-muted); padding: 1px 7px; border-radius: 999px; border: 1px solid var(--background-modifier-border); background: var(--background-secondary);";
@@ -1223,21 +1372,43 @@ async function openQuestionsInRightSidebar(app, tp, payload) {
         header.appendChild(subFilter);
     }
 
-    // Live search + status filter + expand/collapse controls
+    // Live search + callout-type filter + status filter
     const ctrlRow = document.createElement("div");
     ctrlRow.style.cssText = "display: flex; gap: 6px; align-items: center; flex-wrap: wrap;";
 
     const searchInput = document.createElement("input");
     searchInput.type = "text";
-    searchInput.placeholder = "Fragen durchsuchen...";
+    searchInput.placeholder = "Callouts durchsuchen...";
     searchInput.style.cssText = "flex: 1; min-width: 110px; padding: 4px 8px; font-size: 0.82em; border-radius: var(--input-radius, 5px); border: 1px solid var(--background-modifier-border); background: var(--background-modifier-form-field, var(--background-primary)); color: var(--text-normal);";
+
+    // Build distinct callout types from loaded results
+    const sidebarTypeCounts = new Map();
+    for (const item of payload.questions || []) {
+        const ct = item.calloutType || "question";
+        sidebarTypeCounts.set(ct, (sidebarTypeCounts.get(ct) || 0) + 1);
+    }
+    const sortedSidebarTypes = Array.from(sidebarTypeCounts.entries())
+        .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "de"));
+
+    const typeSel = document.createElement("select");
+    typeSel.style.cssText = "padding: 4px 6px; font-size: 0.8em; border-radius: var(--input-radius, 5px); border: 1px solid var(--background-modifier-border); background: var(--background-modifier-form-field, var(--background-primary)); color: var(--text-normal);";
+    const allTypeOpt = document.createElement("option");
+    allTypeOpt.value = "all";
+    allTypeOpt.textContent = "Alle Typen";
+    typeSel.appendChild(allTypeOpt);
+    for (const [tName, tCount] of sortedSidebarTypes) {
+        const o = document.createElement("option");
+        o.value = tName;
+        o.textContent = `[!${tName}] (${tCount})`;
+        typeSel.appendChild(o);
+    }
 
     const statusSel = document.createElement("select");
     statusSel.style.cssText = "padding: 4px 6px; font-size: 0.8em; border-radius: var(--input-radius, 5px); border: 1px solid var(--background-modifier-border); background: var(--background-modifier-form-field, var(--background-primary)); color: var(--text-normal);";
     for (const optDef of [
         { v: "all", l: "Alle" },
-        { v: "open", l: "Offen" },
-        { v: "answered", l: "Beantwortet" }
+        { v: "open", l: "Offen / Leer" },
+        { v: "answered", l: "Mit Inhalt" }
     ]) {
         const o = document.createElement("option");
         o.value = optDef.v;
@@ -1246,6 +1417,7 @@ async function openQuestionsInRightSidebar(app, tp, payload) {
     }
 
     ctrlRow.appendChild(searchInput);
+    ctrlRow.appendChild(typeSel);
     ctrlRow.appendChild(statusSel);
     header.appendChild(ctrlRow);
 
@@ -1291,14 +1463,17 @@ async function openQuestionsInRightSidebar(app, tp, payload) {
     function getVisibleQuestions() {
         const qStr = searchInput.value.trim().toLowerCase();
         const st = statusSel.value;
+        const tpVal = typeSel.value;
         return payload.questions.filter(q => {
+            if (tpVal !== "all" && (q.calloutType || "question") !== tpVal) return false;
             if (st === "open" && q.hasAnswer) return false;
             if (st === "answered" && !q.hasAnswer) return false;
             if (!qStr) return true;
             return (
                 q.title.toLowerCase().includes(qStr) ||
                 q.body.toLowerCase().includes(qStr) ||
-                q.noteTitle.toLowerCase().includes(qStr)
+                q.noteTitle.toLowerCase().includes(qStr) ||
+                (q.calloutType || "").toLowerCase().includes(qStr)
             );
         });
     }
@@ -1311,13 +1486,14 @@ async function openQuestionsInRightSidebar(app, tp, payload) {
         if (visible.length === 0) {
             const empty = document.createElement("div");
             empty.style.cssText = "padding: 20px 10px; text-align: center; color: var(--text-muted); font-size: 0.85em;";
-            empty.textContent = "Keine Fragen für diese Auswahl.";
+            empty.textContent = "Keine Callouts für diese Auswahl.";
             listEl.appendChild(empty);
             return;
         }
 
         for (let idx = 0; idx < visible.length; idx++) {
             const q = visible[idx];
+            const cType = q.calloutType || "question";
             const itemKey = `${q.notePath}:${q.line}`;
             const isOpen = allExpanded || expandedSet.has(itemKey);
 
@@ -1338,7 +1514,7 @@ async function openQuestionsInRightSidebar(app, tp, payload) {
 
             const chev = document.createElement("button");
             chev.type = "button";
-            chev.title = isOpen ? "Antwort einklappen" : "Antwort aufklappen";
+            chev.title = isOpen ? "Inhalt einklappen" : "Inhalt aufklappen";
             chev.style.cssText = "background: transparent; border: none; padding: 0 3px; color: var(--text-muted); font-size: 0.9em; flex-shrink: 0; margin-top: 1px; cursor: pointer; user-select: none; line-height: 1.3;";
             chev.textContent = isOpen ? "▾" : "▸";
 
@@ -1367,12 +1543,24 @@ async function openQuestionsInRightSidebar(app, tp, payload) {
                 openNoteAtLine(app, q.notePath, q.line, leaf);
             });
 
+            const badgeGroup = document.createElement("div");
+            badgeGroup.style.cssText = "display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0;";
+
+            const typeBadge = document.createElement("span");
+            typeBadge.style.cssText = "padding: 1px 5px; border-radius: var(--radius-s, 4px); background: var(--background-secondary); border: 1px solid var(--background-modifier-border); color: var(--text-muted); font-family: var(--font-monospace, monospace); font-size: 0.92em;";
+            typeBadge.textContent = `[!${cType}]`;
+
             const statusTag = document.createElement("span");
-            statusTag.style.cssText = `flex-shrink: 0; padding: 1px 6px; border-radius: var(--radius-s, 4px); border: 1px solid ${q.hasAnswer ? "var(--background-modifier-border)" : "var(--interactive-accent)"}; color: ${q.hasAnswer ? "var(--text-muted)" : "var(--text-normal)"}; font-weight: ${q.hasAnswer ? "400" : "600"};`;
-            statusTag.textContent = q.hasAnswer ? "Beantwortet" : "Offen";
+            statusTag.style.cssText = `padding: 1px 6px; border-radius: var(--radius-s, 4px); border: 1px solid ${q.hasAnswer ? "var(--background-modifier-border)" : "var(--interactive-accent)"}; color: ${q.hasAnswer ? "var(--text-muted)" : "var(--text-normal)"}; font-weight: ${q.hasAnswer ? "400" : "600"};`;
+            statusTag.textContent = cType === "question"
+                ? (q.hasAnswer ? "Beantwortet" : "Offen")
+                : (q.hasAnswer ? "Inhalt" : "Leer");
+
+            badgeGroup.appendChild(typeBadge);
+            badgeGroup.appendChild(statusTag);
 
             metaRow.appendChild(srcBtn);
-            metaRow.appendChild(statusTag);
+            metaRow.appendChild(badgeGroup);
 
             cardHdr.appendChild(qTop);
             cardHdr.appendChild(metaRow);
@@ -1394,28 +1582,26 @@ async function openQuestionsInRightSidebar(app, tp, payload) {
             } else {
                 const noAns = document.createElement("div");
                 noAns.style.cssText = "color: var(--text-muted); font-style: italic;";
-                noAns.textContent = "Noch keine Antwort eingetragen.";
+                noAns.textContent = cType === "question" ? "Noch keine Antwort eingetragen." : "Kein Callout-Inhalt eingetragen.";
                 bodyWrap.appendChild(noAns);
             }
             card.appendChild(bodyWrap);
 
-            // Clicking the chevron toggles the inline answer preview without leaving the sidebar
             chev.addEventListener("click", (e) => {
                 e.stopPropagation();
                 if (expandedSet.has(itemKey)) {
                     expandedSet.delete(itemKey);
                     bodyWrap.style.display = "none";
                     chev.textContent = "▸";
-                    chev.title = "Antwort aufklappen";
+                    chev.title = "Inhalt aufklappen";
                 } else {
                     expandedSet.add(itemKey);
                     bodyWrap.style.display = "block";
                     chev.textContent = "▾";
-                    chev.title = "Antwort einklappen";
+                    chev.title = "Inhalt einklappen";
                 }
             });
 
-            // Clicking the question card header opens the note in the main editor while keeping the sidebar panel open
             cardHdr.addEventListener("click", () => {
                 openNoteAtLine(app, q.notePath, q.line, leaf);
             });
@@ -1431,6 +1617,7 @@ async function openQuestionsInRightSidebar(app, tp, payload) {
         renderList();
     });
     searchInput.addEventListener("input", () => renderList());
+    typeSel.addEventListener("change", () => renderList());
     statusSel.addEventListener("change", () => renderList());
 
     container.appendChild(root);
@@ -1450,6 +1637,9 @@ async function openQuestionsInRightSidebar(app, tp, payload) {
  */
 function buildFilterSummary(state) {
     const parts = [];
+    for (const cf of state.typeFilters || []) {
+        parts.push(`${cf.negated ? "-" : ""}[!${cf.value}]`);
+    }
     for (const tf of state.tagFilters || []) {
         parts.push(`${tf.negated ? "-" : ""}#${tf.value}`);
     }
@@ -1468,13 +1658,13 @@ function buildFilterSummary(state) {
         }
     }
     if (state.status && state.status !== "all") {
-        parts.push(state.status === "open" ? "Nur offen" : "Nur beantwortet");
+        parts.push(state.status === "open" ? "Nur offen/leer" : "Nur mit Inhalt");
     }
-    return parts.length > 0 ? parts.join(" · ") : "Alle Notizen";
+    return parts.length > 0 ? parts.join(" · ") : "Alle Callouts";
 }
 
 /**
- * Opens the Obsidian-native Filter & Output Modal for `[!question]` callouts.
+ * Opens the Obsidian-native Filter & Output Modal for all Obsidian callouts (`[!type]`).
  *
  * @param {object} app
  * @param {object} tp
@@ -1493,6 +1683,9 @@ function openQuestionFilterModal(app, tp, vaultIndex, initialState = {}) {
         const folders = listVaultFolders(app);
 
         const state = {
+            typeFilters: Array.isArray(initialState.typeFilters)
+                ? initialState.typeFilters.map(t => typeof t === "string" ? { value: t.toLowerCase(), negated: false } : { value: String(t.value).toLowerCase(), negated: Boolean(t.negated) })
+                : [],
             tagFilters: Array.isArray(initialState.tagFilters) ? [...initialState.tagFilters] : [],
             upFilters: Array.isArray(initialState.upFilters) ? [...initialState.upFilters] : [],
             upRecursive: initialState.upRecursive !== undefined ? Boolean(initialState.upRecursive) : true,
@@ -1502,7 +1695,7 @@ function openQuestionFilterModal(app, tp, vaultIndex, initialState = {}) {
             status: initialState.status || "all",
             templatePath: initialState.templatePath || "",
             targetFolder: initialState.targetFolder || "",
-            noteTitle: initialState.noteTitle || "Fragensammlung",
+            noteTitle: initialState.noteTitle || "Callout-Sammlung",
             useTimestamp: initialState.useTimestamp !== undefined ? Boolean(initialState.useTimestamp) : true,
             groupBy: initialState.groupBy || "note"
         };
@@ -1516,6 +1709,7 @@ function openQuestionFilterModal(app, tp, vaultIndex, initialState = {}) {
         };
 
         const getCurrentCriteria = () => ({
+            typeFilters: state.typeFilters,
             tagFilters: state.tagFilters,
             upFilters: state.upFilters,
             upRecursive: state.upRecursive,
@@ -1564,7 +1758,7 @@ function openQuestionFilterModal(app, tp, vaultIndex, initialState = {}) {
         `;
         const titleEl = document.createElement("div");
         titleEl.style.cssText = "font-size: 1.02em; font-weight: 600; color: var(--text-normal);";
-        titleEl.textContent = "Fragen-Callouts (!question) suchen";
+        titleEl.textContent = "Callouts suchen & filtern";
 
         const btnClose = document.createElement("button");
         btnClose.type = "button";
@@ -1585,17 +1779,22 @@ function openQuestionFilterModal(app, tp, vaultIndex, initialState = {}) {
         const inputStyle = "padding: 6px 9px; border-radius: var(--input-radius, 5px); border: 1px solid var(--background-modifier-border); background: var(--background-modifier-form-field, var(--background-primary)); color: var(--text-normal); font-size: 0.88em; box-sizing: border-box;";
         const labelStyle = "font-size: 0.84em; font-weight: 600; color: var(--text-normal); display: block; margin-bottom: 6px;";
 
-        // Helper for chip-based multi-filter with datalist autocomplete
         let livePreviewTimer = null;
         const previewStatus = document.createElement("div");
         previewStatus.style.cssText = "font-size: 0.86em; color: var(--text-muted); padding: 8px 12px; border-radius: var(--radius-m, 6px); border: 1px solid var(--background-modifier-border); background: var(--background-secondary);";
-        let lastCollection = { questions: [], matchedNotesCount: 0, notesWithQuestionsCount: 0 };
+        let lastCollection = { questions: [], matchedNotesCount: 0, notesWithQuestionsCount: 0, calloutTypeCounts: [] };
+        let availableVaultTypes = [];
+        let renderTypePills = () => {};
 
         async function refreshLiveCount() {
-            previewStatus.textContent = "Zähle passende Fragen...";
+            previewStatus.textContent = "Zähle passende Callouts...";
             const res = await collectFilteredQuestions(app, vaultIndex, getCurrentCriteria());
             lastCollection = res;
-            previewStatus.textContent = `${res.questions.length} Frage${res.questions.length === 1 ? "" : "n"} in ${res.notesWithQuestionsCount} von ${res.matchedNotesCount} gefilterten Notizen gefunden.`;
+            if (availableVaultTypes.length === 0 && res.calloutTypeCounts?.length > 0) {
+                availableVaultTypes = res.calloutTypeCounts;
+            }
+            renderTypePills(res.calloutTypeCounts || availableVaultTypes);
+            previewStatus.textContent = `${res.questions.length} Callout${res.questions.length === 1 ? "" : "s"} in ${res.notesWithQuestionsCount} von ${res.matchedNotesCount} gefilterten Notizen gefunden.`;
         }
 
         function scheduleRefresh() {
@@ -1704,9 +1903,133 @@ function openQuestionFilterModal(app, tp, vaultIndex, initialState = {}) {
             return box;
         }
 
+        // 0. Callout-Type filter (clickable vault callout pills + custom/negated input)
+        const typeCard = document.createElement("div");
+        typeCard.style.cssText = cardStyle;
+
+        const typeHdr = document.createElement("div");
+        typeHdr.style.cssText = "display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px; flex-wrap: wrap;";
+        const typeLbl = document.createElement("label");
+        typeLbl.style.cssText = "font-size: 0.84em; font-weight: 600; color: var(--text-normal);";
+        typeLbl.textContent = "Callout-Typen (leer = alle verfügbaren Callouts; Klick zum Filtern oder '-typ' zum Ausschließen):";
+        typeHdr.appendChild(typeLbl);
+        typeCard.appendChild(typeHdr);
+
+        const typePillsWrap = document.createElement("div");
+        typePillsWrap.style.cssText = "display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 8px;";
+        typeCard.appendChild(typePillsWrap);
+
+        const typeCustomRow = document.createElement("div");
+        typeCustomRow.style.cssText = "display: flex; gap: 6px;";
+        const typeInp = document.createElement("input");
+        typeInp.type = "text";
+        typeInp.placeholder = "Weiteren Callout-Typ eingeben (z. B. question, warning, -todo)...";
+        typeInp.setAttribute("list", "qcallout-types-list");
+        typeInp.style.cssText = `${inputStyle} flex: 1;`;
+
+        const typeDl = document.createElement("datalist");
+        typeDl.id = "qcallout-types-list";
+
+        const typeAddBtn = document.createElement("button");
+        typeAddBtn.type = "button";
+        typeAddBtn.textContent = "Hinzufügen";
+        typeAddBtn.style.cssText = "padding: 5px 11px; border-radius: var(--button-radius, 5px); border: 1px solid var(--background-modifier-border); background: var(--interactive-normal, var(--background-primary)); color: var(--text-normal); cursor: pointer; font-size: 0.83em;";
+
+        const commitTypeInput = () => {
+            let raw = typeInp.value.trim();
+            if (!raw) return;
+            let negated = false;
+            if (raw.startsWith("-") || raw.startsWith("!")) {
+                negated = true;
+                raw = raw.slice(1).trim();
+            }
+            raw = raw.replace(/^\[!|\]$/g, "").trim().toLowerCase();
+            if (!raw) return;
+            const existingIdx = state.typeFilters.findIndex(x => x.value === raw);
+            if (existingIdx >= 0) {
+                state.typeFilters[existingIdx].negated = negated;
+            } else {
+                state.typeFilters.push({ value: raw, negated });
+            }
+            typeInp.value = "";
+            renderTypePills(lastCollection.calloutTypeCounts || availableVaultTypes);
+            scheduleRefresh();
+        };
+
+        typeAddBtn.addEventListener("click", commitTypeInput);
+        typeInp.addEventListener("keydown", (e) => {
+            if (e.key === "Enter") {
+                e.preventDefault();
+                commitTypeInput();
+            }
+        });
+
+        typeCustomRow.appendChild(typeInp);
+        typeCustomRow.appendChild(typeAddBtn);
+        typeCard.appendChild(typeCustomRow);
+        typeCard.appendChild(typeDl);
+
+        renderTypePills = (countsList = []) => {
+            typePillsWrap.innerHTML = "";
+            typeDl.innerHTML = "";
+
+            const allBtn = document.createElement("button");
+            allBtn.type = "button";
+            const isAllActive = state.typeFilters.length === 0;
+            allBtn.textContent = "Alle Typen";
+            allBtn.style.cssText = isAllActive
+                ? "padding: 3px 9px; font-size: 0.8em; font-weight: 600; border-radius: var(--radius-s, 4px); border: 1px solid var(--interactive-accent); background: var(--interactive-accent); color: var(--text-on-accent, #ffffff); cursor: pointer;"
+                : "padding: 3px 9px; font-size: 0.8em; font-weight: 500; border-radius: var(--radius-s, 4px); border: 1px solid var(--background-modifier-border); background: var(--background-primary); color: var(--text-muted); cursor: pointer;";
+            allBtn.addEventListener("click", () => {
+                if (state.typeFilters.length > 0) {
+                    state.typeFilters.length = 0;
+                    renderTypePills(countsList);
+                    scheduleRefresh();
+                }
+            });
+            typePillsWrap.appendChild(allBtn);
+
+            const knownMap = new Map(countsList);
+            for (const tf of state.typeFilters) {
+                if (!knownMap.has(tf.value)) knownMap.set(tf.value, 0);
+            }
+
+            for (const [tName, tCount] of knownMap.entries()) {
+                const o = document.createElement("option");
+                o.value = tName;
+                typeDl.appendChild(o);
+
+                const activeEntry = state.typeFilters.find(x => x.value === tName);
+                const pill = document.createElement("button");
+                pill.type = "button";
+                const prefix = activeEntry?.negated ? "-" : "";
+                pill.textContent = `${prefix}[!${tName}] (${tCount})`;
+                if (activeEntry) {
+                    pill.style.cssText = activeEntry.negated
+                        ? "padding: 3px 9px; font-size: 0.8em; font-weight: 600; border-radius: var(--radius-s, 4px); border: 1px solid var(--text-error, var(--background-modifier-border)); background: var(--background-modifier-hover); color: var(--text-normal); cursor: pointer;"
+                        : "padding: 3px 9px; font-size: 0.8em; font-weight: 600; border-radius: var(--radius-s, 4px); border: 1px solid var(--interactive-accent); background: var(--interactive-accent); color: var(--text-on-accent, #ffffff); cursor: pointer;";
+                } else {
+                    pill.style.cssText = "padding: 3px 9px; font-size: 0.8em; font-weight: 500; border-radius: var(--radius-s, 4px); border: 1px solid var(--background-modifier-border); background: var(--background-primary); color: var(--text-normal); cursor: pointer;";
+                }
+                pill.addEventListener("click", () => {
+                    const idx = state.typeFilters.findIndex(x => x.value === tName);
+                    if (idx >= 0) {
+                        state.typeFilters.splice(idx, 1);
+                    } else {
+                        state.typeFilters.push({ value: tName, negated: false });
+                    }
+                    renderTypePills(countsList);
+                    scheduleRefresh();
+                });
+                typePillsWrap.appendChild(pill);
+            }
+        };
+
+        body.appendChild(typeCard);
+
         // 1. Tags filter
         body.appendChild(buildChipFilterSection({
-            label: "Tags (UND-verknüpft, mit '-' negierbar, z. B. emf oder -klausur):",
+            label: "Tags (UND-verknüpft, mit '-' negierbar, z. B. physik oder -archiv):",
             placeholder: "Tag eingeben und Enter drücken...",
             datalistId: "qcallout-tags-list",
             suggestions: vaultIndex.allTags,
@@ -1798,13 +2121,13 @@ function openQuestionFilterModal(app, tp, vaultIndex, initialState = {}) {
         const statusCol = document.createElement("div");
         const statusLbl = document.createElement("label");
         statusLbl.style.cssText = labelStyle;
-        statusLbl.textContent = "Antwort-Status:";
+        statusLbl.textContent = "Inhalt- / Antwort-Status:";
         const statusSel = document.createElement("select");
         statusSel.style.cssText = `${inputStyle} width: 100%;`;
         for (const sOpt of [
-            { v: "all", l: "Alle Fragen" },
-            { v: "open", l: "Nur offen (ohne Antwort)" },
-            { v: "answered", l: "Nur beantwortet" }
+            { v: "all", l: "Alle Callouts" },
+            { v: "open", l: "Nur offen / leer (ohne Inhalt)" },
+            { v: "answered", l: "Nur mit Inhalt / beantwortet" }
         ]) {
             const o = document.createElement("option");
             o.value = sOpt.v;
@@ -1833,7 +2156,7 @@ function openQuestionFilterModal(app, tp, vaultIndex, initialState = {}) {
 
         const noteCardTitle = document.createElement("div");
         noteCardTitle.style.cssText = labelStyle;
-        noteCardTitle.textContent = "Optionen für Note-Generierung (Darstellung 1 — Fragen direkt unter Frontmatter):";
+        noteCardTitle.textContent = "Optionen für Note-Generierung (Callouts direkt unter Frontmatter):";
         noteCard.appendChild(noteCardTitle);
 
         const noteGrid = document.createElement("div");
@@ -1859,6 +2182,7 @@ function openQuestionFilterModal(app, tp, vaultIndex, initialState = {}) {
         for (const g of [
             { v: "note", l: "Gruppierung: Nach Notiz" },
             { v: "up", l: "Gruppierung: Nach Oberthema (up)" },
+            { v: "type", l: "Gruppierung: Nach Callout-Typ ([!type])" },
             { v: "flat", l: "Gruppierung: Flache Liste" }
         ]) {
             const o = document.createElement("option");
@@ -1871,7 +2195,7 @@ function openQuestionFilterModal(app, tp, vaultIndex, initialState = {}) {
 
         const titleInp = document.createElement("input");
         titleInp.type = "text";
-        titleInp.placeholder = "Notiztitel (z. B. Fragen EMF)";
+        titleInp.placeholder = "Notiztitel (z. B. Callout-Sammlung)";
         titleInp.value = state.noteTitle;
         titleInp.style.cssText = `${inputStyle} width: 100%;`;
         titleInp.addEventListener("input", () => { state.noteTitle = titleInp.value; });
@@ -1933,7 +2257,7 @@ function openQuestionFilterModal(app, tp, vaultIndex, initialState = {}) {
         btnNote.addEventListener("click", async () => {
             const col = await collectFilteredQuestions(app, vaultIndex, getCurrentCriteria());
             if (col.questions.length === 0) {
-                if (typeof Notice !== "undefined") new Notice("Keine passenden [!question]-Callouts gefunden.", 3500);
+                if (typeof Notice !== "undefined") new Notice("Keine passenden Callouts gefunden.", 3500);
                 return;
             }
             const summary = buildFilterSummary(state);
@@ -1951,7 +2275,7 @@ function openQuestionFilterModal(app, tp, vaultIndex, initialState = {}) {
         btnSidebar.addEventListener("click", async () => {
             const col = await collectFilteredQuestions(app, vaultIndex, getCurrentCriteria());
             if (col.questions.length === 0) {
-                if (typeof Notice !== "undefined") new Notice("Keine passenden [!question]-Callouts gefunden.", 3500);
+                if (typeof Notice !== "undefined") new Notice("Keine passenden Callouts gefunden.", 3500);
                 return;
             }
             const summary = buildFilterSummary(state);
@@ -1990,7 +2314,7 @@ function openQuestionFilterModal(app, tp, vaultIndex, initialState = {}) {
 // ============================================================================
 
 /**
- * Main Templater User Script entry point for filtering and displaying `[!question]` callouts.
+ * Main entry point for filtering and displaying vault callouts.
  *
  * @param {object} tp
  * @param {object} [options={}]
@@ -2008,6 +2332,7 @@ function findQuestionCallouts(tp, options = {}) {
         // Programmatic / test mode
         if (options.skipPrompt || typeof document === "undefined") {
             const col = await collectFilteredQuestions(app, vaultIndex, {
+                typeFilters: options.typeFilters || options.calloutTypes || [],
                 tagFilters: options.tagFilters || [],
                 upFilters: options.upFilters || [],
                 upRecursive: options.upRecursive !== undefined ? Boolean(options.upRecursive) : true,
@@ -2053,7 +2378,10 @@ function findQuestionCallouts(tp, options = {}) {
 }
 
 module.exports = findQuestionCallouts;
+module.exports.extractCallouts = extractCallouts;
 module.exports.extractQuestionCallouts = extractQuestionCallouts;
+module.exports.normalizeCalloutTypeFilters = normalizeCalloutTypeFilters;
+module.exports.discoverVaultCalloutTypes = discoverVaultCalloutTypes;
 module.exports.parseFlexibleDateMs = parseFlexibleDateMs;
 module.exports.matchesCreatedFilter = matchesCreatedFilter;
 module.exports.buildQuestionVaultIndex = buildQuestionVaultIndex;

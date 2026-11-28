@@ -175,40 +175,55 @@ async function createNumberedNotesWithTemplate(tp, options = {}) {
         return;
     }
 
-    // 1. Template selection
-    const templateFolder = options.templateFolder || "Templates";
-    let templateFiles = app.vault.getMarkdownFiles()
-        .filter(f => f.path.startsWith(templateFolder + "/"));
+    // 1. Template selection (supports templateFile: "__NONE__" for blank notes)
+    const isBlankMode = options.templateFile === "__NONE__";
+    let templateFile = (!isBlankMode && options.templateFile)
+        ? (typeof options.templateFile === "string" ? app.vault.getAbstractFileByPath(options.templateFile) : options.templateFile)
+        : null;
 
-    if (templateFiles.length === 0) {
-        templateFiles = app.vault.getMarkdownFiles()
-            .filter(f => f.path.startsWith("Templates/"));
+    if (!isBlankMode && !templateFile) {
+        const templateFolder = (options.templateFolder || "Templates").replace(/^\/+|\/+$/g, "");
+        let templateFiles = [];
+        const tplDir = app.vault.getAbstractFileByPath ? app.vault.getAbstractFileByPath(templateFolder) : null;
+        if (tplDir && Array.isArray(tplDir.children)) {
+            const stack = [...tplDir.children];
+            while (stack.length > 0) {
+                const item = stack.pop();
+                if (!item) continue;
+                if (Array.isArray(item.children)) {
+                    for (const ch of item.children) stack.push(ch);
+                } else if (item.extension === "md" || (item.path && item.path.endsWith(".md"))) {
+                    templateFiles.push(item);
+                }
+            }
+            templateFiles.sort((a, b) => a.path.localeCompare(b.path, "de"));
+        }
+        if (templateFiles.length === 0) {
+            templateFiles = app.vault.getMarkdownFiles()
+                .filter(f => f.path.startsWith(templateFolder + "/"));
+        }
+        if (templateFiles.length === 0) {
+            templateFiles = app.vault.getMarkdownFiles()
+                .filter(f => f.path.startsWith("Templates/"));
+        }
+        if (templateFiles.length === 0) {
+            if (typeof Notice !== "undefined") new Notice(`Keine Templates in '${templateFolder}' gefunden.`);
+            return;
+        }
+        if (tp.system) {
+            const displayNames = templateFiles.map(f =>
+                f.path.replace(/\.md$/, "").replace(/^Templates\/(Template Notes\/)?/, "")
+            );
+            templateFile = await tp.system.suggester(displayNames, templateFiles, false, "Welches Template möchtest du nutzen?");
+        }
+        if (!templateFile) {
+            if (typeof Notice !== "undefined") new Notice("Abgebrochen: Kein Template ausgewählt.");
+            return;
+        }
     }
 
-    if (templateFiles.length === 0) {
-        if (typeof Notice !== "undefined") new Notice(`❌ Keine Templates in '${templateFolder}' gefunden!`);
-        return;
-    }
-
-    let templateFile = options.templateFile;
-    if (typeof templateFile === "string") {
-        templateFile = app.vault.getAbstractFileByPath(templateFile);
-    }
-
-    if (!templateFile && tp.system) {
-        const displayNames = templateFiles.map(f =>
-            f.path.replace(/\.md$/, "").replace(/^Templates\/(Template Notes\/)?/, "")
-        );
-        templateFile = await tp.system.suggester(displayNames, templateFiles, false, "Welches Template möchtest du nutzen?");
-    }
-
-    if (!templateFile) {
-        if (typeof Notice !== "undefined") new Notice("Abgebrochen: Kein Template ausgewählt.");
-        return;
-    }
-
-    const templateName = templateFile.basename;
-    const templateContent = await app.vault.read(templateFile);
+    const templateName = isBlankMode ? "Leere Notiz" : templateFile.basename;
+    const templateContent = isBlankMode ? "" : await app.vault.read(templateFile);
 
     // 2. Name pattern prompt (e.g. "Aufgabe {fortlaufende Nummer}" or "Übungsblatt {n}")
     let patternInput = options.pattern || options.baseTitle;
@@ -269,7 +284,10 @@ async function createNumberedNotesWithTemplate(tp, options = {}) {
     // 7. Note creation loop
     const timestamp = tp.date ? tp.date.now("YYYYMMDDHHmm") : (typeof moment !== "undefined" ? moment().format("YYYYMMDDHHmm") : "");
     const currentDate = tp.date ? tp.date.now("DD.MM.YYYY HH:mm") : (typeof moment !== "undefined" ? moment().format("DD.MM.YYYY HH:mm") : "");
-    const targetFolder = (options.targetFolder !== undefined) ? options.targetFolder.replace(/\/+$/, "") : "";
+    const targetFolder = (options.targetFolder !== undefined) ? options.targetFolder.replace(/^\/+|\/+$/g, "") : "";
+    if (targetFolder && !app.vault.getAbstractFileByPath(targetFolder) && typeof app.vault.createFolder === "function") {
+        await app.vault.createFolder(targetFolder);
+    }
 
     let createdCount = 0;
     for (const title of titles) {
@@ -336,7 +354,7 @@ async function createNumberedNotesWithTemplate(tp, options = {}) {
     }
 
     if (typeof Notice !== "undefined") {
-        new Notice(`✅ ${createdCount} Notizen ('${titles[0]}' bis '${titles[titles.length - 1]}') basierend auf '${templateName}' erstellt!`);
+        new Notice(`${createdCount} Notizen ('${titles[0]}' bis '${titles[titles.length - 1]}') erstellt.`);
     }
     return "";
 }

@@ -1,9 +1,9 @@
 {
   "id": "academic-work",
   "name": "Academic Work",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "minAppVersion": "1.5.0",
-  "description": "Filter [!question] callouts into a sidebar or template note, split notes into atomic notes with automatic PDF footnotes, batch-create notes from templates, and insert PDF page footnotes.",
+  "description": "Filter any callouts into a sidebar or template note, split atomic notes, batch-create notes, refactor up-links/tags, compile topic PDFs, and insert source footnotes.",
   "author": "benjaminkost",
   "authorUrl": "https://github.com/benjaminkost",
   "isDesktopOnly": false

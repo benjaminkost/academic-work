@@ -17,6 +17,9 @@ const insertPdfFootnoteMod = require("./cores/insertPdfFootnote.js");
 const createAtomicNotesMod = require("./cores/createAtomicNotes.js");
 const createOverArchingMod = require("./cores/createOverArchingNoteWithAtomicNotes.js");
 const createNumberedNotesMod = require("./cores/createNumberedNotesWithTemplate.js");
+const moveNotesContainingMetadataMod = require("./cores/moveNotesContainingMetadata.js");
+const createPdfFromTopicsMod = require("./cores/createPdfFromTopics.js");
+const replaceUpLinkMod = require("./cores/replaceUpLink.js");
 
 const VIEW_TYPE_QUESTIONS = "academic-work-questions-view";
 
@@ -43,6 +46,101 @@ function resolveEffectiveTemplateFolder(app, configuredFolder = "") {
         return coreFolder.trim().replace(/^\/+|\/+$/g, "");
     }
     return "Templates";
+}
+
+function getVaultFoldersList(app) {
+    const folderSet = new Set();
+    if (app?.vault && typeof app.vault.getAllFolders === "function") {
+        for (const f of app.vault.getAllFolders(false)) {
+            if (f && f.path && f.path !== "/") folderSet.add(f.path);
+        }
+        return Array.from(folderSet).sort((a, b) => a.localeCompare(b, "de"));
+    }
+    const root = app?.vault && typeof app.vault.getRoot === "function" ? app.vault.getRoot() : null;
+    if (root && Array.isArray(root.children)) {
+        const stack = [...root.children];
+        while (stack.length > 0) {
+            const item = stack.pop();
+            if (item && Array.isArray(item.children)) {
+                if (item.path && item.path !== "/") folderSet.add(item.path);
+                for (const ch of item.children) stack.push(ch);
+            }
+        }
+    }
+    return Array.from(folderSet).sort((a, b) => a.localeCompare(b, "de"));
+}
+
+function getMarkdownFilesUnderFolder(app, folderPath) {
+    const clean = String(folderPath || "").trim().replace(/^\/+|\/+$/g, "");
+    if (!clean) return [];
+    const folderObj = app?.vault?.getAbstractFileByPath ? app.vault.getAbstractFileByPath(clean) : null;
+    if (folderObj && Array.isArray(folderObj.children)) {
+        const out = [];
+        const stack = [...folderObj.children];
+        while (stack.length > 0) {
+            const item = stack.pop();
+            if (!item) continue;
+            if (Array.isArray(item.children)) {
+                for (const ch of item.children) stack.push(ch);
+            } else if (item.extension === "md" || (item.path && item.path.endsWith(".md"))) {
+                out.push(item);
+            }
+        }
+        return out;
+    }
+    if (app?.vault && typeof app.vault.getMarkdownFiles === "function") {
+        return app.vault.getMarkdownFiles().filter(f => f.path.startsWith(clean + "/"));
+    }
+    return [];
+}
+
+async function ensureFolderHierarchy(app, folderPath) {
+    const clean = String(folderPath || "").trim().replace(/^\/+|\/+$/g, "");
+    if (!clean || !app?.vault?.createFolder) return;
+    const parts = clean.split("/");
+    let cur = "";
+    for (const part of parts) {
+        cur = cur ? `${cur}/${part}` : part;
+        if (!app.vault.getAbstractFileByPath(cur)) {
+            await app.vault.createFolder(cur);
+        }
+    }
+}
+
+/**
+ * Programmatic helper to batch-create blank notes without requiring a template
+ * (replaces the standalone `bulk-note-creation` workflow).
+ */
+async function createBlankNotesBatch(app, tp, { namesInput, targetFolder = "", useTimestamp = true } = {}) {
+    const names = (Array.isArray(namesInput) ? namesInput : String(namesInput || "").split(/,|\r?\n/))
+        .map(n => String(n || "").replace(/[\\/:|#^\[\]*?"<>]/g, "").trim())
+        .filter(Boolean);
+
+    if (names.length === 0) {
+        return { createdCount: 0, createdPaths: [] };
+    }
+
+    const cleanFolder = String(targetFolder || "").trim().replace(/^\/+|\/+$/g, "");
+    if (cleanFolder) {
+        await ensureFolderHierarchy(app, cleanFolder);
+    }
+
+    const tsPrefix = tp?.date?.now ? tp.date.now("YYYYMMDDHHmm") : "";
+    const createdPaths = [];
+
+    for (const cleanTitle of names) {
+        const fileName = (useTimestamp && tsPrefix) ? `${tsPrefix} - ${cleanTitle}` : cleanTitle;
+        const filePath = cleanFolder ? `${cleanFolder}/${fileName}.md` : `${fileName}.md`;
+        if (!app.vault.getAbstractFileByPath(filePath)) {
+            await app.vault.create(filePath, "");
+            createdPaths.push(filePath);
+        }
+    }
+
+    return {
+        createdCount: createdPaths.length,
+        createdPaths
+    };
 }
 
 // ============================================================================
@@ -202,7 +300,6 @@ function createNativeTpAdapter(app, plugin) {
         },
         file: {
             create_new: async (tplFile, filename, openNew = false, folderObj = null) => {
-                // Delegate to installed Templater plugin if available
                 const templaterPlugin = app?.plugins?.plugins?.["templater-obsidian"];
                 const tpInternal = templaterPlugin?.templater?.current_functions_object?.file;
                 if (tpInternal && typeof tpInternal.create_new === "function") {
@@ -211,7 +308,6 @@ function createNativeTpAdapter(app, plugin) {
                     } catch (_) {}
                 }
 
-                // Standalone fallback without requiring Templater plugin
                 const rawTpl = tplFile ? await app.vault.read(tplFile) : "";
                 const folderPath = typeof folderObj === "string"
                     ? folderObj
@@ -223,8 +319,8 @@ function createNativeTpAdapter(app, plugin) {
                     now: new Date()
                 });
                 const targetPath = folderPath ? `${folderPath}/${filename}.md` : `${filename}.md`;
-                if (folderPath && !app.vault.getAbstractFileByPath(folderPath)) {
-                    await app.vault.createFolder(folderPath);
+                if (folderPath) {
+                    await ensureFolderHierarchy(app, folderPath);
                 }
                 const created = await app.vault.create(targetPath, resolved);
                 if (openNew && app.workspace?.getLeaf) {
@@ -261,7 +357,10 @@ function createNativeTpAdapter(app, plugin) {
                 ...opts
             }),
             insertPdfFootnote: (tpCtx, opts) => insertPdfFootnoteMod(tpCtx || tp, opts),
-            findQuestionCallouts: (tpCtx, opts) => findQuestionCalloutsMod(tpCtx || tp, opts)
+            findQuestionCallouts: (tpCtx, opts) => findQuestionCalloutsMod(tpCtx || tp, opts),
+            moveNotesContainingMetadata: (tpCtx, opts) => moveNotesContainingMetadataMod(tpCtx || tp, opts),
+            createPdfFromTopics: (tpCtx, opts) => createPdfFromTopicsMod(tpCtx || tp, opts),
+            replaceUpLink: (tpCtx, opts) => replaceUpLinkMod(tpCtx || tp, opts)
         }
     };
 
@@ -269,7 +368,7 @@ function createNativeTpAdapter(app, plugin) {
 }
 
 // ============================================================================
-// 2. REGISTERED RIGHT-SIDEBAR ITEMVIEW FOR [!question] CALLOUTS
+// 2. REGISTERED RIGHT-SIDEBAR ITEMVIEW FOR CALLOUTS
 // ============================================================================
 
 class AcademicQuestionCalloutsView extends ItemView {
@@ -284,7 +383,7 @@ class AcademicQuestionCalloutsView extends ItemView {
     }
 
     getDisplayText() {
-        return "Fragen (!question)";
+        return "Callouts";
     }
 
     getIcon() {
@@ -300,7 +399,7 @@ class AcademicQuestionCalloutsView extends ItemView {
             });
             this.currentPayload = {
                 questions: col.questions,
-                filterSummary: "Alle Notizen",
+                filterSummary: "Alle Callouts",
                 onEditFilters: () => {
                     findQuestionCalloutsMod.openQuestionFilterModal(this.app, tp, vaultIndex, {});
                 },
@@ -308,10 +407,10 @@ class AcademicQuestionCalloutsView extends ItemView {
                     if (!visibleQuestions || visibleQuestions.length === 0) return;
                     await findQuestionCalloutsMod.generateQuestionsNote(this.app, tp, visibleQuestions, {
                         targetFolder: this.plugin.settings.defaultTargetFolder,
-                        noteTitle: "Fragensammlung",
+                        noteTitle: "Callout-Sammlung",
                         useTimestamp: this.plugin.settings.defaultUseTimestamp,
                         groupBy: "note",
-                        filterSummary: "Alle Notizen"
+                        filterSummary: "Alle Callouts"
                     });
                 }
             };
@@ -333,7 +432,150 @@ class AcademicQuestionCalloutsView extends ItemView {
 }
 
 // ============================================================================
-// 3. UNIFIED BATCH NOTE CREATION MODAL (NAME LIST + NUMBERED SERIES)
+// 3. FOLDER INPUT SUGGESTER
+// ============================================================================
+
+const BaseInputSuggest = typeof AbstractInputSuggest === "function" ? AbstractInputSuggest : class {};
+
+class FolderInputSuggest extends BaseInputSuggest {
+    constructor(app, inputEl, onSelectFolder) {
+        super(app, inputEl);
+        this.app = app;
+        this.inputEl = inputEl;
+        this.onSelectFolder = onSelectFolder;
+    }
+
+    getSuggestions(query) {
+        const q = String(query || "").trim().toLowerCase();
+        const folders = getVaultFoldersList(this.app);
+        return folders.filter(p => !q || p.toLowerCase().includes(q)).slice(0, 60);
+    }
+
+    renderSuggestion(folderPath, el) {
+        if (el && typeof el.setText === "function") {
+            el.setText(folderPath);
+        } else if (el) {
+            el.textContent = folderPath;
+        }
+    }
+
+    selectSuggestion(folderPath) {
+        if (this.inputEl) {
+            this.inputEl.value = folderPath;
+            if (typeof this.inputEl.trigger === "function") {
+                this.inputEl.trigger("input");
+            }
+        }
+        if (typeof this.onSelectFolder === "function") {
+            this.onSelectFolder(folderPath);
+        }
+        if (typeof this.close === "function") {
+            this.close();
+        }
+    }
+}
+
+function attachFolderSuggest(app, inputEl, onSelectFolder) {
+    if (!inputEl || typeof AbstractInputSuggest !== "function") return null;
+    try {
+        return new FolderInputSuggest(app, inputEl, onSelectFolder);
+    } catch (_) {
+        return null;
+    }
+}
+
+// ============================================================================
+// 4. QUICK BLANK NOTE CREATION MODAL (REPLACES bulk-note-creation)
+// ============================================================================
+
+class AcademicQuickBlankNotesModal extends Modal {
+    constructor(app, plugin) {
+        super(app);
+        this.plugin = plugin;
+    }
+
+    onOpen() {
+        const { contentEl } = this;
+        contentEl.empty();
+
+        const tp = createNativeTpAdapter(this.app, this.plugin);
+        let targetFolder = this.plugin.settings.defaultTargetFolder || "";
+        let useTimestamp = this.plugin.settings.defaultUseTimestamp;
+        let rawNames = "";
+
+        const titleEl = contentEl.createEl("div", {
+            text: "Schnelle Notizerstellung ohne Template"
+        });
+        titleEl.style.cssText = "font-size: 1.05em; font-weight: 600; margin-bottom: 12px; color: var(--text-normal);";
+
+        const metaBox = contentEl.createEl("div", { cls: "academic-work-modal-section" });
+        const folderLbl = metaBox.createEl("label", { text: "Zielordner (leer = Vault-Root):" });
+        folderLbl.style.cssText = "font-size: 0.84em; font-weight: 600; display: block; margin-bottom: 4px;";
+        const folderInp = metaBox.createEl("input", { type: "text", cls: "academic-work-input" });
+        folderInp.placeholder = "z. B. Notes";
+        folderInp.value = targetFolder;
+        folderInp.addEventListener("input", () => { targetFolder = folderInp.value.trim(); });
+        attachFolderSuggest(this.app, folderInp, (folder) => { targetFolder = folder; });
+
+        const tsLabel = metaBox.createEl("label");
+        tsLabel.style.cssText = "display: inline-flex; align-items: center; gap: 6px; margin-top: 8px; font-size: 0.84em; color: var(--text-muted); cursor: pointer;";
+        const tsCb = tsLabel.createEl("input", { type: "checkbox" });
+        tsCb.checked = useTimestamp;
+        tsCb.addEventListener("change", () => { useTimestamp = tsCb.checked; });
+        tsLabel.createSpan({ text: "Zeitstempel-Präfix (YYYYMMDDHHmm - ...)" });
+
+        const namesBox = contentEl.createEl("div", { cls: "academic-work-modal-section" });
+        const namesLbl = namesBox.createEl("label", {
+            text: "Notiznamen (ein Name pro Zeile oder kommagetrennt):"
+        });
+        namesLbl.style.cssText = "font-size: 0.84em; font-weight: 600; display: block; margin-bottom: 6px;";
+        const ta = namesBox.createEl("textarea", { cls: "academic-work-textarea" });
+        ta.placeholder = "Thema 1\nThema 2\nThema 3";
+        ta.addEventListener("input", () => { rawNames = ta.value; });
+
+        const submit = async () => {
+            const res = await createBlankNotesBatch(this.app, tp, {
+                namesInput: rawNames,
+                targetFolder,
+                useTimestamp
+            });
+            if (res.createdCount === 0) {
+                new Notice("Bitte mindestens einen neuen Notiznamen eingeben.");
+                return;
+            }
+            this.close();
+            const destInfo = targetFolder ? ` im Ordner "${targetFolder}"` : "";
+            new Notice(`${res.createdCount} Notiz(en)${destInfo} erstellt.`);
+        };
+
+        ta.addEventListener("keydown", (e) => {
+            if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                e.preventDefault();
+                submit();
+            }
+        });
+
+        const footer = contentEl.createEl("div");
+        footer.style.cssText = "display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px;";
+
+        const cancelBtn = footer.createEl("button", { text: "Abbrechen", cls: "academic-work-btn" });
+        cancelBtn.addEventListener("click", () => this.close());
+
+        const createBtn = footer.createEl("button", { text: "Notizen erstellen", cls: "academic-work-btn-primary" });
+        createBtn.addEventListener("click", submit);
+
+        setTimeout(() => {
+            if (typeof ta.focus === "function") ta.focus();
+        }, 10);
+    }
+
+    onClose() {
+        this.contentEl.empty();
+    }
+}
+
+// ============================================================================
+// 5. UNIFIED BATCH NOTE CREATION MODAL (NAME LIST + NUMBERED SERIES)
 // ============================================================================
 
 class AcademicBatchCreateModal extends Modal {
@@ -349,23 +591,21 @@ class AcademicBatchCreateModal extends Modal {
 
         const tp = createNativeTpAdapter(this.app, this.plugin);
         const templateFolder = resolveEffectiveTemplateFolder(this.app, this.plugin.settings.templateFolder);
-        let templates = this.app.vault.getMarkdownFiles()
-            .filter(f => templateFolder && f.path.startsWith(templateFolder + "/"));
-        if (templates.length === 0) {
+        let templates = getMarkdownFilesUnderFolder(this.app, templateFolder);
+        if (templates.length === 0 && this.app.vault.getMarkdownFiles) {
             templates = this.app.vault.getMarkdownFiles();
         }
         templates.sort((a, b) => a.path.localeCompare(b.path, "de"));
 
-        const allNotes = [...this.app.vault.getMarkdownFiles()]
+        const allNotes = [...(this.app.vault.getMarkdownFiles ? this.app.vault.getMarkdownFiles() : [])]
             .sort((a, b) => a.basename.localeCompare(b.basename, "de"));
 
-        let selectedTemplatePath = templates[0]?.path || "";
+        let selectedTemplatePath = templates[0]?.path || "__NONE__";
         let targetFolder = this.plugin.settings.defaultTargetFolder || "";
         let upNoteName = "";
         let useTimestamp = this.plugin.settings.defaultUseTimestamp;
         let addCodeTag = false;
 
-        // Mode-specific state
         let rawNamesList = "";
         let numberPattern = "Aufgabe {n}";
         let startNumStr = "1";
@@ -392,6 +632,8 @@ class AcademicBatchCreateModal extends Modal {
         const tplLbl = tplCol.createEl("label", { text: "Template:" });
         tplLbl.style.cssText = "font-size: 0.84em; font-weight: 600; display: block; margin-bottom: 4px;";
         const tplSel = tplCol.createEl("select", { cls: "academic-work-select" });
+        const blankOpt = tplSel.createEl("option", { text: "-- Ohne Template (leere Notiz) --", value: "__NONE__" });
+        if (selectedTemplatePath === "__NONE__") blankOpt.selected = true;
         for (const t of templates) {
             const label = templateFolder && t.path.startsWith(templateFolder + "/")
                 ? t.path.slice(templateFolder.length + 1).replace(/\.md$/i, "")
@@ -409,6 +651,7 @@ class AcademicBatchCreateModal extends Modal {
         folderInp.placeholder = "z. B. Notes";
         folderInp.value = targetFolder;
         folderInp.addEventListener("input", () => { targetFolder = folderInp.value.trim(); });
+        attachFolderSuggest(this.app, folderInp, (folder) => { targetFolder = folder; });
 
         // Parent topic (up:)
         const upRow = metaBox.createEl("div");
@@ -535,7 +778,6 @@ class AcademicBatchCreateModal extends Modal {
                 return;
             }
 
-            // Name List mode
             const names = rawNamesList
                 .replace(/\r?\n/g, ",")
                 .split(",")
@@ -547,17 +789,22 @@ class AcademicBatchCreateModal extends Modal {
                 return;
             }
 
-            const tplFile = this.app.vault.getAbstractFileByPath(selectedTemplatePath);
-            if (!tplFile) {
-                new Notice(`Template nicht gefunden: ${selectedTemplatePath}`);
-                return;
+            const isBlank = selectedTemplatePath === "__NONE__";
+            let tplContent = "";
+            if (!isBlank) {
+                const tplFile = this.app.vault.getAbstractFileByPath(selectedTemplatePath);
+                if (!tplFile) {
+                    new Notice(`Template nicht gefunden: ${selectedTemplatePath}`);
+                    return;
+                }
+                tplContent = await this.app.vault.read(tplFile);
             }
-            const tplContent = await this.app.vault.read(tplFile);
+
             const now = new Date();
             const tsPrefix = tp.date.now("YYYYMMDDHHmm");
             const cleanFolder = targetFolder.replace(/^\/+|\/+$/g, "");
-            if (cleanFolder && !this.app.vault.getAbstractFileByPath(cleanFolder)) {
-                await this.app.vault.createFolder(cleanFolder);
+            if (cleanFolder) {
+                await ensureFolderHierarchy(this.app, cleanFolder);
             }
 
             let createdCount = 0;
@@ -567,13 +814,15 @@ class AcademicBatchCreateModal extends Modal {
                 const fileName = useTimestamp ? `${tsPrefix} - ${cleanTitle}` : cleanTitle;
                 const filePath = cleanFolder ? `${cleanFolder}/${fileName}.md` : `${fileName}.md`;
 
-                let finalContent = findQuestionCalloutsMod.resolveTemplaterPlaceholders(tplContent, {
-                    fileName,
-                    rawTitle: cleanTitle,
-                    folder: cleanFolder,
-                    now,
-                    tp
-                });
+                let finalContent = isBlank
+                    ? ""
+                    : findQuestionCalloutsMod.resolveTemplaterPlaceholders(tplContent, {
+                        fileName,
+                        rawTitle: cleanTitle,
+                        folder: cleanFolder,
+                        now,
+                        tp
+                    });
 
                 if (upNoteName) {
                     const aliasPart = upNoteName.includes(" - ") ? `|${upNoteName.split(" - ").slice(1).join(" - ")}` : "";
@@ -590,6 +839,8 @@ class AcademicBatchCreateModal extends Modal {
                         });
                     } else if (/^---\r?\n[\s\S]*?\r?\n---/.test(finalContent)) {
                         finalContent = finalContent.replace(/\r?\n---/, `\nup:\n${upLine}\n---`);
+                    } else if (isBlank) {
+                        finalContent = `---\nup:\n${upLine}\n---\n`;
                     }
                 }
 
@@ -607,7 +858,7 @@ class AcademicBatchCreateModal extends Modal {
             }
 
             this.close();
-            new Notice(`${createdCount} Notizen erfolgreich erstellt.`);
+            new Notice(`${createdCount} Notizen erstellt.`);
         });
     }
 
@@ -617,64 +868,8 @@ class AcademicBatchCreateModal extends Modal {
 }
 
 // ============================================================================
-// 4. FOLDER INPUT SUGGESTER & PLUGIN SETTINGS TAB
+// 6. PLUGIN SETTINGS TAB
 // ============================================================================
-
-const BaseInputSuggest = typeof AbstractInputSuggest === "function" ? AbstractInputSuggest : class {};
-
-class FolderInputSuggest extends BaseInputSuggest {
-    constructor(app, inputEl, onSelectFolder) {
-        super(app, inputEl);
-        this.app = app;
-        this.inputEl = inputEl;
-        this.onSelectFolder = onSelectFolder;
-    }
-
-    getSuggestions(query) {
-        const q = String(query || "").trim().toLowerCase();
-        const loaded = (this.app?.vault && typeof this.app.vault.getAllLoadedFiles === "function")
-            ? this.app.vault.getAllLoadedFiles()
-            : [];
-        const folders = loaded
-            .filter(f => f && Array.isArray(f.children))
-            .map(f => (f.path === "/" ? "" : f.path))
-            .filter(p => p.length > 0)
-            .sort((a, b) => a.localeCompare(b, "de"));
-        return folders.filter(p => !q || p.toLowerCase().includes(q)).slice(0, 60);
-    }
-
-    renderSuggestion(folderPath, el) {
-        if (el && typeof el.setText === "function") {
-            el.setText(folderPath);
-        } else if (el) {
-            el.textContent = folderPath;
-        }
-    }
-
-    selectSuggestion(folderPath) {
-        if (this.inputEl) {
-            this.inputEl.value = folderPath;
-            if (typeof this.inputEl.trigger === "function") {
-                this.inputEl.trigger("input");
-            }
-        }
-        if (typeof this.onSelectFolder === "function") {
-            this.onSelectFolder(folderPath);
-        }
-        if (typeof this.close === "function") {
-            this.close();
-        }
-    }
-}
-
-function attachFolderSuggest(app, inputEl, onSelectFolder) {
-    if (!inputEl || typeof AbstractInputSuggest !== "function") return null;
-    try {
-        return new FolderInputSuggest(app, inputEl, onSelectFolder);
-    } catch (_) {
-        return null;
-    }
-}
 
 class AcademicWorkSettingTab extends PluginSettingTab {
     constructor(app, plugin) {
@@ -746,39 +941,39 @@ class AcademicWorkSettingTab extends PluginSettingTab {
 }
 
 // ============================================================================
-// 5. MAIN PLUGIN CLASS
+// 7. MAIN PLUGIN CLASS
 // ============================================================================
 
 class AcademicWorkPlugin extends Plugin {
     async onload() {
         await this.loadSettings();
 
-        // Register Right-Sidebar Question Callouts View
+        // Register Right-Sidebar Callouts View
         this.registerView(
             VIEW_TYPE_QUESTIONS,
             (leaf) => new AcademicQuestionCalloutsView(leaf, this)
         );
 
-        // Optional Ribbon Icon for Question Callouts
+        // Optional Ribbon Icon for Callouts
         if (this.settings.showRibbonIcon && typeof this.addRibbonIcon === "function") {
-            this.addRibbonIcon("help-circle", "Academic Work: Fragen-Callouts (!question) suchen", () => {
+            this.addRibbonIcon("help-circle", "Academic Work: Callouts suchen & filtern", () => {
                 this.openQuestionCalloutsModal();
             });
         }
 
-        // 1. Find [!question] callouts (Modal -> Sidebar or Note)
+        // 1. Find & filter callouts (Modal -> Sidebar or Note)
         this.addCommand({
             id: "find-question-callouts",
-            name: "Fragen-Callouts (!question) suchen (Sidebar oder Note generieren)",
+            name: "Callouts suchen & filtern (Sidebar oder Note generieren)",
             callback: () => {
                 this.openQuestionCalloutsModal();
             }
         });
 
-        // 2. Directly open [!question] callouts in Right Sidebar
+        // 2. Directly open callouts in Right Sidebar
         this.addCommand({
             id: "open-question-callouts-sidebar",
-            name: "Fragen-Callouts (!question) direkt in der rechten Sidebar öffnen",
+            name: "Callouts direkt in der rechten Sidebar öffnen",
             callback: async () => {
                 await this.activateQuestionSidebarView();
             }
@@ -809,7 +1004,7 @@ class AcademicWorkPlugin extends Plugin {
             }
         });
 
-        // 6. Keep Overarching Note & Split Sub-Notes
+        // 5. Keep Overarching Note & Split Sub-Notes
         this.addCommand({
             id: "create-overarching-atomic-notes",
             name: "Oberthema-Notiz behalten & Unter-Notizen abspalten",
@@ -824,7 +1019,7 @@ class AcademicWorkPlugin extends Plugin {
             }
         });
 
-        // 7. Batch-Create Notes from Template (Name List)
+        // 6. Batch-Create Notes from Template (Name List)
         this.addCommand({
             id: "bulk-create-notes-with-template",
             name: "Batch-Erstellung mit Template (Namensliste)",
@@ -833,12 +1028,51 @@ class AcademicWorkPlugin extends Plugin {
             }
         });
 
-        // 8. Batch-Create Notes from Template (Numbered Series)
+        // 7. Batch-Create Notes from Template (Numbered Series)
         this.addCommand({
             id: "create-numbered-notes-with-template",
             name: "Batch-Erstellung mit Template (Nummerierte Notiz-Serie)",
             callback: () => {
                 new AcademicBatchCreateModal(this.app, this, "numbered").open();
+            }
+        });
+
+        // 8. Quick Blank Note Creation without Template (replaces bulk-note-creation)
+        this.addCommand({
+            id: "bulk-create-blank-notes",
+            name: "Schnelle Notizerstellung ohne Template (Namensliste)",
+            callback: () => {
+                new AcademicQuickBlankNotesModal(this.app, this).open();
+            }
+        });
+
+        // 9. Move Referenced or Tagged Notes to Folder (replaces move-all-referenced-notes-to-folder)
+        this.addCommand({
+            id: "move-notes-containing-metadata",
+            name: "Referenzierende oder getaggte Notizen in Ordner verschieben",
+            callback: async () => {
+                const tp = createNativeTpAdapter(this.app, this);
+                await moveNotesContainingMetadataMod(tp);
+            }
+        });
+
+        // 10. Create Topic Summary & Outline PDF (replaces create-pdf-from-topics)
+        this.addCommand({
+            id: "create-pdf-from-topics",
+            name: "Themen-Zusammenfassung & Gliederung als PDF erstellen",
+            callback: async () => {
+                const tp = createNativeTpAdapter(this.app, this);
+                await createPdfFromTopicsMod(tp);
+            }
+        });
+
+        // 11. Replace 'up' Link in Child Notes (replaces replace-up-link)
+        this.addCommand({
+            id: "replace-up-link",
+            name: "'up'-Verlinkung in Kind-Notizen ersetzen",
+            callback: async () => {
+                const tp = createNativeTpAdapter(this.app, this);
+                await replaceUpLinkMod(tp);
             }
         });
 
@@ -906,14 +1140,19 @@ module.exports = AcademicWorkPlugin;
 module.exports.AcademicWorkPlugin = AcademicWorkPlugin;
 module.exports.AcademicQuestionCalloutsView = AcademicQuestionCalloutsView;
 module.exports.AcademicBatchCreateModal = AcademicBatchCreateModal;
+module.exports.AcademicQuickBlankNotesModal = AcademicQuickBlankNotesModal;
 module.exports.AcademicWorkSettingTab = AcademicWorkSettingTab;
 module.exports.FolderInputSuggest = FolderInputSuggest;
 module.exports.createNativeTpAdapter = createNativeTpAdapter;
+module.exports.createBlankNotesBatch = createBlankNotesBatch;
 module.exports.VIEW_TYPE_QUESTIONS = VIEW_TYPE_QUESTIONS;
 module.exports.cores = {
     findQuestionCallouts: findQuestionCalloutsMod,
     insertPdfFootnote: insertPdfFootnoteMod,
     createAtomicNotes: createAtomicNotesMod,
     createOverArchingNoteWithAtomicNotes: createOverArchingMod,
-    createNumberedNotesWithTemplate: createNumberedNotesMod
+    createNumberedNotesWithTemplate: createNumberedNotesMod,
+    moveNotesContainingMetadata: moveNotesContainingMetadataMod,
+    createPdfFromTopics: createPdfFromTopicsMod,
+    replaceUpLink: replaceUpLinkMod
 };

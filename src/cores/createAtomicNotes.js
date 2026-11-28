@@ -845,8 +845,25 @@ async function resolveTemplate(app, tp, options) {
     // D) Interactive selection via suggester if not specified
     if (!templateFile && tp && tp.system && !options.skipPrompt && !options.skipTemplatePrompt) {
         const templateFolder = (options.templateFolder || "Templates").replace(/\/+$/, "");
-        let templateFiles = app.vault.getMarkdownFiles()
-            .filter(f => f.path.startsWith(templateFolder + "/"));
+        let templateFiles = [];
+        const tplDir = app.vault.getAbstractFileByPath ? app.vault.getAbstractFileByPath(templateFolder) : null;
+        if (tplDir && Array.isArray(tplDir.children)) {
+            const stack = [...tplDir.children];
+            while (stack.length > 0) {
+                const item = stack.pop();
+                if (!item) continue;
+                if (Array.isArray(item.children)) {
+                    for (const ch of item.children) stack.push(ch);
+                } else if (item.extension === "md" || (item.path && item.path.endsWith(".md"))) {
+                    templateFiles.push(item);
+                }
+            }
+            templateFiles.sort((a, b) => a.path.localeCompare(b.path, "de"));
+        }
+        if (templateFiles.length === 0) {
+            templateFiles = app.vault.getMarkdownFiles()
+                .filter(f => f.path.startsWith(templateFolder + "/"));
+        }
 
         if (templateFiles.length === 0) {
             templateFiles = app.vault.getMarkdownFiles()
@@ -857,7 +874,7 @@ async function resolveTemplate(app, tp, options) {
             const displayNames = templateFiles.map(f =>
                 f.path.replace(/\.md$/, "").replace(/^Templates\/(Template Notes\/)?/, "")
             );
-            const choices = ["❌ Vorgang abbrechen", "(Kein Template / Standard)", ...displayNames];
+            const choices = ["Vorgang abbrechen", "(Kein Template / Standard)", ...displayNames];
             const values = ["CANCEL", "DEFAULT", ...templateFiles];
             const promptTitle = options.promptTitle || "Welches Template möchtest du nutzen?";
             const chosen = await tp.system.suggester(choices, values, false, promptTitle);
