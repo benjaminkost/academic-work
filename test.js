@@ -67,7 +67,7 @@ const lock = JSON.parse(fs.readFileSync(path.join(__dirname, "package-lock.json"
 const versions = JSON.parse(fs.readFileSync(path.join(__dirname, "versions.json"), "utf8"));
 assert.strictEqual(manifest.id, "academic-work");
 assert.strictEqual(manifest.name, "Academic Work");
-assert.strictEqual(manifest.version, "1.3.1");
+assert.strictEqual(manifest.version, "1.3.2");
 assert.strictEqual(pkg.version, manifest.version);
 assert.strictEqual(lock.version, manifest.version);
 assert.strictEqual(manifest.isDesktopOnly, false);
@@ -407,6 +407,47 @@ Text
     });
     assert.strictEqual(exByFmLink.matchedNotesCount, 1);
     assert.strictEqual(exByFmLink.matchedNotes[0].subtasks[0].label, "(Gesamte Notiz)");
+
+    // Sub-task-level tag filter (-ausgelassen excludes ONLY H 4.2 – c), keeping H 4.3!)
+    const exWithoutAusgelassen = cores.findDifficultExercises.collectFilteredDifficultExercises(exIndex, {
+        difficultTaskTag: "schwer",
+        tagFilters: [{ value: "ausgelassen", negated: true }],
+        onlyFrontmatterTags: false
+    });
+    assert.strictEqual(exWithoutAusgelassen.matchedNotesCount, 2);
+    assert.strictEqual(exWithoutAusgelassen.totalSubtasksCount, 2);
+    assert.deepStrictEqual(
+        exWithoutAusgelassen.matchedNotes.find(n => n.noteBasename === "Uebung 4").subtasks.map(s => s.label),
+        ["H 4.3"]
+    );
+
+    // Strictly Frontmatter-only tag filter (ausgelassen is NOT in frontmatter -> 0 matches)
+    const exFmOnlyAusgelassen = cores.findDifficultExercises.collectFilteredDifficultExercises(exIndex, {
+        difficultTaskTag: "schwer",
+        tagFilters: [{ value: "ausgelassen", negated: false }],
+        onlyFrontmatterTags: true
+    });
+    assert.strictEqual(exFmOnlyAusgelassen.matchedNotesCount, 0);
+
+    // Strictly Frontmatter-only tag filter (analysis3 IS in frontmatter -> matches Uebung 4)
+    const exFmOnlyAnalysis = cores.findDifficultExercises.collectFilteredDifficultExercises(exIndex, {
+        difficultTaskTag: "schwer",
+        tagFilters: [{ value: "analysis3", negated: false }],
+        onlyFrontmatterTags: true
+    });
+    assert.strictEqual(exFmOnlyAnalysis.matchedNotesCount, 1);
+    assert.strictEqual(exFmOnlyAnalysis.totalSubtasksCount, 2);
+
+    // Uncommitted pending input tokens merge cleanly without requiring Enter/Hinzufügen
+    const mergedPending = cores.findDifficultExercises.mergeCommittedAndPendingFilters(
+        [{ value: "analysis3", negated: false }],
+        "-ausgelassen",
+        true
+    );
+    assert.deepStrictEqual(mergedPending, [
+        { value: "analysis3", negated: false },
+        { value: "ausgelassen", negated: true }
+    ]);
 
     // Markdown output format verification
     const exMd = cores.findDifficultExercises.formatDifficultExercisesMarkdown(exAll.matchedNotes, {

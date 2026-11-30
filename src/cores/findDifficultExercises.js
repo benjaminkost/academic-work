@@ -6,7 +6,7 @@
  *
  * Supports user-defined filtering by:
  *  - Referenced links (in YAML frontmatter AND note body, optionally scoped to sub-task level)
- *  - Tags (AND-combined, supports `-tag` negation)
+ *  - Tags (Frontmatter + sub-task inline tags, or strictly Frontmatter tags; AND-combined, supports `-tag` negation)
  *  - On-the-fly overrides of the exercise note tag & marker tag in the filter modal
  *
  * Generates a structured review note referencing each matching exercise note and listing
@@ -20,16 +20,57 @@ function normalizeTagName(raw) {
     return raw.trim().replace(/^#+/, "").replace(/[\[\]"']/g, "").trim();
 }
 
+function isValidObsidianTag(normTag) {
+    if (!normTag) return false;
+    // Obsidian tags cannot be purely numeric (e.g. #123 or #4000)
+    if (/^\d+$/.test(normTag)) return false;
+    return true;
+}
+
 function stripTimestampPrefix(title) {
     if (!title || typeof title !== "string") return "";
     return title.replace(/^\d{8,14}\s*-\s*/, "").trim();
 }
 
+/**
+ * Matches an Obsidian tag against a filter tag (case-insensitive, exact or nested sub-tag `parent/child`).
+ */
 function tagMatchesFilter(candidateTag, filterTag) {
     const c = normalizeTagName(candidateTag).toLowerCase();
     const f = normalizeTagName(filterTag).toLowerCase();
     if (!c || !f) return false;
     return c === f || c.startsWith(f + "/");
+}
+
+function parsePendingChipTokens(rawInput, stripHash = false) {
+    const str = String(rawInput || "").trim();
+    if (!str) return [];
+    return str
+        .split(",")
+        .map(part => part.trim())
+        .filter(Boolean)
+        .map(raw => {
+            let negated = false;
+            let clean = raw;
+            if (clean.startsWith("-") || clean.startsWith("!")) {
+                negated = true;
+                clean = clean.slice(1).trim();
+            }
+            if (stripHash) clean = normalizeTagName(clean);
+            else clean = clean.replace(/^\[\[|\]\]$/g, "").trim();
+            return clean ? { value: clean, negated } : null;
+        })
+        .filter(Boolean);
+}
+
+function mergeCommittedAndPendingFilters(committedList, rawInput, stripHash = false) {
+    const merged = Array.isArray(committedList) ? [...committedList] : [];
+    const pending = parsePendingChipTokens(rawInput, stripHash);
+    for (const p of pending) {
+        const dup = merged.some(x => x.value.toLowerCase() === p.value.toLowerCase() && Boolean(x.negated) === Boolean(p.negated));
+        if (!dup) merged.push(p);
+    }
+    return merged;
 }
 
 function extractWikilinksFromText(text) {
@@ -156,16 +197,40 @@ function extractBodyLinks(fileCache, content) {
     return out;
 }
 
+function stripFencedCodeBlocks(bodyText) {
+    if (!bodyText) return "";
+    const lines = bodyText.split(/\r?\n/);
+    const kept = [];
+    let inFence = false;
+    let fenceChar = "";
+    for (const line of lines) {
+        const fm = line.match(/^\s*(```+|~~~+)/);
+        if (fm) {
+            const ch = fm[1][0];
+            if (!inFence) {
+                inFence = true;
+                fenceChar = ch;
+            } else if (ch === fenceChar) {
+                inFence = false;
+                fenceChar = "";
+            }
+            continue;
+        }
+        if (!inFence) kept.push(line);
+    }
+    return kept.join("\n");
+}
+
 function extractNoteTags(fileCache, content) {
     const tagSet = new Set();
     const fmTagSet = new Set();
 
     const addFmRaw = (raw) => {
-        if (!raw) return;
+        if (raw === null || raw === undefined) return;
         if (typeof raw === "string") {
             raw.split(/[\s,]+/).forEach(t => {
                 const norm = normalizeTagName(t);
-                if (norm) {
+                if (isValidObsidianTag(norm)) {
                     tagSet.add(norm);
                     fmTagSet.add(norm);
                 }
@@ -181,35 +246,53 @@ function extractNoteTags(fileCache, content) {
     }
 
     if (Array.isArray(fileCache?.tags)) {
+        const fmEndOffset = fileCache?.frontmatterPosition?.end?.offset ?? -1;
         for (const tObj of fileCache.tags) {
             const norm = normalizeTagName(tObj.tag);
-            if (norm) tagSet.add(norm);
+            if (!isValidObsidianTag(norm)) continue;
+            tagSet.add(norm);
+            if (fmEndOffset >= 0 && tObj.position?.end?.offset <= fmEndOffset) {
+                fmTagSet.add(norm);
+            }
         }
     }
 
     if (content) {
         const fmMatch = content.match(/^---\r?\n([\s\S]*?)\r?\n---/);
         if (fmMatch) {
-            const tagBlock = fmMatch[1].match(/^(?:tags|tag):[ \t]*(.*(?:\r?\n[ \t]+-.*)*)/im);
-            if (tagBlock) {
-                const lines = tagBlock[0].split(/\r?\n/);
-                for (const line of lines) {
-                    const listM = line.match(/^\s*-\s*["']?#?([^"'#\s\],]+)["']?/);
-                    if (listM) addFmRaw(listM[1]);
-                    else {
-                        const inline = line.replace(/^(?:tags|tag):\s*/i, "").replace(/^\[|\]$/g, "").trim();
-                        if (inline) addFmRaw(inline);
+            const fmLines = fmMatch[1].split(/\r?\n/);
+            let inTagsKey = false;
+            for (const line of fmLines) {
+                const keyMatch = line.match(/^([a-zA-Z0-9_-]+):[ \t]*(.*)$/);
+                if (keyMatch) {
+                    const keyName = keyMatch[1].toLowerCase();
+                    if (keyName === "tags" || keyName === "tag") {
+                        inTagsKey = true;
+                        const inlineVal = keyMatch[2].replace(/^\[|\]$/g, "").trim();
+                        if (inlineVal) addFmRaw(inlineVal);
+                    } else {
+                        inTagsKey = false;
+                    }
+                    continue;
+                }
+                if (inTagsKey) {
+                    const listM = line.match(/^[ \t]*-[ \t]*(.+)$/);
+                    if (listM) {
+                        addFmRaw(listM[1].replace(/^["']+|["']+$/g, "").trim());
+                    } else if (line.trim() !== "" && !/^[ \t]+/.test(line)) {
+                        inTagsKey = false;
                     }
                 }
             }
         }
 
-        const body = content.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "");
+        const bodyWithoutFrontmatter = content.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "");
+        const bodyOutsideCode = stripFencedCodeBlocks(bodyWithoutFrontmatter);
         const inlineTagRe = /(?:^|[\s(])#([a-zA-Z0-9_\-\/äöüÄÖÜß]+)/g;
         let m;
-        while ((m = inlineTagRe.exec(body)) !== null) {
+        while ((m = inlineTagRe.exec(bodyOutsideCode)) !== null) {
             const norm = normalizeTagName(m[1]);
-            if (norm) tagSet.add(norm);
+            if (isValidObsidianTag(norm)) tagSet.add(norm);
         }
     }
 
@@ -232,7 +315,7 @@ function extractInlineTagsFromLine(line) {
     let m;
     while ((m = re.exec(line || "")) !== null) {
         const norm = normalizeTagName(m[1]);
-        if (norm && !out.includes(norm)) out.push(norm);
+        if (isValidObsidianTag(norm) && !out.includes(norm)) out.push(norm);
     }
     return out;
 }
@@ -243,26 +326,6 @@ function isStructuralContainerHeading(cleanHeading) {
 
 /**
  * Extracts all sub-tasks / headings marked with `markerTag` (e.g. `schwer`) from a Markdown note.
- * Handles:
- *  - Heading with tag: `### H 4.3 #schwer` -> label `"H 4.3"`
- *  - Sub-task line under heading: `### H 4.2` + `c) #schwer` -> label `"H 4.2 – c)"`
- *  - Frontmatter tag (when no inline occurrences exist): label `"(Gesamte Notiz)"`
- *
- * Also collects wikilinks within each marked sub-task's local section for optional sub-task-level filtering.
- *
- * @param {string} content
- * @param {string} markerTag
- * @param {object|null} [fileCache=null]
- * @returns {Array<{
- *   label: string,
- *   headingRaw: string,
- *   headingClean: string,
- *   subtaskText: string,
- *   line: number,
- *   fromFrontmatter: boolean,
- *   extraTags: string[],
- *   sectionLinks: Array<object>
- * }>}
  */
 function extractMarkedSubtasks(content, markerTag, fileCache = null) {
     const normMarker = normalizeTagName(markerTag);
@@ -271,7 +334,6 @@ function extractMarkedSubtasks(content, markerTag, fileCache = null) {
     const text = String(content || "");
     const lines = text.split(/\r?\n/);
 
-    // Skip YAML frontmatter lines
     let startLine = 0;
     if (lines[0] && lines[0].trim() === "---") {
         for (let i = 1; i < lines.length; i++) {
@@ -287,7 +349,7 @@ function extractMarkedSubtasks(content, markerTag, fileCache = null) {
     let fenceChar = "";
     let currentHeadingRaw = "";
     let currentHeadingClean = "";
-    let currentHeadingLevel = 0;
+    let currentHeadingTags = [];
 
     for (let i = startLine; i < lines.length; i++) {
         const line = lines[i];
@@ -316,15 +378,14 @@ function extractMarkedSubtasks(content, markerTag, fileCache = null) {
             if (!isStructuralContainerHeading(hClean)) {
                 currentHeadingRaw = hRaw;
                 currentHeadingClean = hClean;
-                currentHeadingLevel = hLevel;
+                currentHeadingTags = hTags;
             } else {
                 currentHeadingRaw = "";
                 currentHeadingClean = "";
-                currentHeadingLevel = 0;
+                currentHeadingTags = [];
             }
 
             if (hTags.some(t => tagMatchesFilter(t, normMarker))) {
-                // Collect section links until next heading of equal or higher level
                 const sectionLines = [line];
                 let j = i + 1;
                 while (j < lines.length) {
@@ -333,7 +394,9 @@ function extractMarkedSubtasks(content, markerTag, fileCache = null) {
                     sectionLines.push(lines[j]);
                     j++;
                 }
-                const sectionLinks = extractWikilinksFromText(sectionLines.join("\n"));
+                const sectionJoined = sectionLines.join("\n");
+                const sectionLinks = extractWikilinksFromText(sectionJoined);
+                const sectionTags = extractInlineTagsFromLine(sectionJoined);
                 const extraTags = hTags.filter(t => !tagMatchesFilter(t, normMarker));
 
                 matches.push({
@@ -344,13 +407,13 @@ function extractMarkedSubtasks(content, markerTag, fileCache = null) {
                     line: i,
                     fromFrontmatter: false,
                     extraTags,
+                    sectionTags,
                     sectionLinks
                 });
             }
             continue;
         }
 
-        // Non-heading line: check for inline marker tag
         const lineTags = extractInlineTagsFromLine(line);
         if (lineTags.some(t => tagMatchesFilter(t, normMarker))) {
             const cleanedLine = stripInlineTags(
@@ -360,7 +423,6 @@ function extractMarkedSubtasks(content, markerTag, fileCache = null) {
                     .replace(/^\s*>\s*/, "")
             );
 
-            // Collect links on this line + following lines until next heading or next sub-task label
             const sectionLines = [line];
             let j = i + 1;
             while (j < lines.length) {
@@ -372,7 +434,9 @@ function extractMarkedSubtasks(content, markerTag, fileCache = null) {
                 j++;
             }
 
-            const sectionLinks = extractWikilinksFromText(sectionLines.join("\n"));
+            const sectionJoined = sectionLines.join("\n");
+            const sectionLinks = extractWikilinksFromText(sectionJoined);
+            const sectionTags = Array.from(new Set([...currentHeadingTags, ...extractInlineTagsFromLine(sectionJoined)]));
             const extraTags = lineTags.filter(t => !tagMatchesFilter(t, normMarker));
             const label = (currentHeadingClean && cleanedLine)
                 ? `${currentHeadingClean} – ${cleanedLine}`
@@ -386,14 +450,14 @@ function extractMarkedSubtasks(content, markerTag, fileCache = null) {
                 line: i,
                 fromFrontmatter: false,
                 extraTags,
+                sectionTags,
                 sectionLinks
             });
         }
     }
 
-    // Fallback: marker tag in YAML frontmatter (whole note marked)
     if (matches.length === 0) {
-        const { frontmatterTags } = extractNoteTags(fileCache, text);
+        const { frontmatterTags, allTags } = extractNoteTags(fileCache, text);
         if (frontmatterTags.some(t => tagMatchesFilter(t, normMarker))) {
             matches.push({
                 label: "(Gesamte Notiz)",
@@ -403,6 +467,7 @@ function extractMarkedSubtasks(content, markerTag, fileCache = null) {
                 line: 0,
                 fromFrontmatter: true,
                 extraTags: [],
+                sectionTags: allTags,
                 sectionLinks: [
                     ...extractFrontmatterLinks(fileCache, text),
                     ...extractBodyLinks(fileCache, text)
@@ -422,56 +487,57 @@ function linkListMatchesQuery(linksList, queryLower) {
 }
 
 /**
- * Builds a live index of all Markdown notes matching `exerciseNoteTag` (default: `aufgaben`)
- * so the Filter Modal can autocomplete all used links (frontmatter + body) and tags.
- *
- * @param {object} app
- * @param {{ exerciseNoteTag?: string, templateFolder?: string }} [options={}]
+ * Builds a live index of all Markdown notes matching `exerciseNoteTag` (default: `aufgaben`).
  */
 async function buildExerciseVaultIndex(app, options = {}) {
     const mdFiles = (app?.vault && typeof app.vault.getMarkdownFiles === "function")
         ? app.vault.getMarkdownFiles()
         : [];
     const exerciseTag = normalizeTagName(options.exerciseNoteTag || "aufgaben") || "aufgaben";
-    const tplFolder = findCalloutsMod.buildQuestionVaultIndex
-        ? String(options.templateFolder || "").trim().replace(/^\/+|\/+$/g, "")
-        : "";
+    const tplFolder = String(options.templateFolder || "").trim().replace(/^\/+|\/+$/g, "");
     const excludePrefix = tplFolder ? `${tplFolder.split("/")[0]}/` : "";
 
     const notes = [];
     const tagCounts = new Map();
+    const frontmatterTagCounts = new Map();
     const linkCounts = new Map();
+
+    const pushCandidateTokens = (arr, raw) => {
+        if (raw === null || raw === undefined) return;
+        if (Array.isArray(raw)) {
+            raw.forEach(item => pushCandidateTokens(arr, item));
+        } else {
+            String(raw).split(/[\s,]+/).forEach(tok => {
+                const n = normalizeTagName(tok);
+                if (n) arr.push(n);
+            });
+        }
+    };
 
     for (const file of mdFiles) {
         if (!file || !file.path) continue;
         if (excludePrefix && file.path.startsWith(excludePrefix)) continue;
 
         const cache = app.metadataCache?.getFileCache?.(file) || {};
-        // Quick pre-check on cache tags before reading file content
+        const hasCacheMetadata = Boolean(cache && (cache.frontmatter || cache.tags));
         const cachedTagCandidates = [];
-        if (cache.frontmatter?.tags) {
-            if (Array.isArray(cache.frontmatter.tags)) cachedTagCandidates.push(...cache.frontmatter.tags);
-            else cachedTagCandidates.push(String(cache.frontmatter.tags));
-        }
-        if (cache.frontmatter?.tag) {
-            if (Array.isArray(cache.frontmatter.tag)) cachedTagCandidates.push(...cache.frontmatter.tag);
-            else cachedTagCandidates.push(String(cache.frontmatter.tag));
-        }
-        if (Array.isArray(cache.tags)) {
-            for (const t of cache.tags) cachedTagCandidates.push(t.tag);
-        }
-
-        const hasCacheHit = cachedTagCandidates.some(t => tagMatchesFilter(String(t), exerciseTag));
-        let content = "";
-        if (hasCacheHit || cachedTagCandidates.length === 0) {
-            try {
-                content = typeof app.vault.cachedRead === "function"
-                    ? await app.vault.cachedRead(file)
-                    : await app.vault.read(file);
-            } catch (_) {
+        if (hasCacheMetadata) {
+            pushCandidateTokens(cachedTagCandidates, cache.frontmatter?.tags);
+            pushCandidateTokens(cachedTagCandidates, cache.frontmatter?.tag);
+            if (Array.isArray(cache.tags)) {
+                for (const t of cache.tags) pushCandidateTokens(cachedTagCandidates, t.tag);
+            }
+            if (!cachedTagCandidates.some(t => tagMatchesFilter(t, exerciseTag))) {
                 continue;
             }
-        } else {
+        }
+
+        let content = "";
+        try {
+            content = typeof app.vault.cachedRead === "function"
+                ? await app.vault.cachedRead(file)
+                : await app.vault.read(file);
+        } catch (_) {
             continue;
         }
 
@@ -488,6 +554,7 @@ async function buildExerciseVaultIndex(app, options = {}) {
         const allLinks = Array.from(allLinksMap.values());
 
         for (const t of allTags) tagCounts.set(t, (tagCounts.get(t) || 0) + 1);
+        for (const t of frontmatterTags) frontmatterTagCounts.set(t, (frontmatterTagCounts.get(t) || 0) + 1);
         for (const l of allLinks) {
             const label = l.cleanBase || l.display || l.target;
             linkCounts.set(label, (linkCounts.get(label) || 0) + 1);
@@ -511,12 +578,14 @@ async function buildExerciseVaultIndex(app, options = {}) {
     notes.sort((a, b) => a.basename.localeCompare(b.basename, "de"));
 
     const allTags = Array.from(tagCounts.entries()).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "de"));
+    const allFrontmatterTags = Array.from(frontmatterTagCounts.entries()).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "de"));
     const allLinks = Array.from(linkCounts.entries()).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "de"));
 
     return {
         exerciseTag,
         notes,
         allTags,
+        allFrontmatterTags,
         allLinks
     };
 }
@@ -530,23 +599,45 @@ function collectFilteredDifficultExercises(vaultIndex, criteria = {}) {
     const tagFilters = Array.isArray(criteria.tagFilters) ? criteria.tagFilters : [];
     const linkFilters = Array.isArray(criteria.linkFilters) ? criteria.linkFilters : [];
     const filterLinksOnSubtaskLevel = Boolean(criteria.filterLinksOnSubtaskLevel);
+    const onlyFrontmatterTags = Boolean(criteria.onlyFrontmatterTags);
 
     const results = [];
     let totalSubtasksCount = 0;
 
+    // Also compute tag counts specifically across notes that contain `difficultTag` (for quick-filter pills)
+    const relevantTagCounts = new Map();
+
     for (const note of vaultIndex.notes || []) {
-        // 1. Tag filters on note (AND-combined, supports negation)
-        let tagsOk = true;
-        for (const tf of tagFilters) {
-            const val = normalizeTagName(tf.value || "");
-            if (!val) continue;
-            const hit = note.tags.some(t => tagMatchesFilter(t, val) || t.toLowerCase().includes(val.toLowerCase()));
-            if (tf.negated ? hit : !hit) {
-                tagsOk = false;
-                break;
+        const rawSubtasks = extractMarkedSubtasks(note.content, difficultTag, note.cache);
+        if (rawSubtasks.length === 0) continue;
+
+        for (const ft of note.frontmatterTags || []) {
+            relevantTagCounts.set(ft, (relevantTagCounts.get(ft) || 0) + 1);
+        }
+        if (!onlyFrontmatterTags) {
+            for (const st of rawSubtasks) {
+                for (const it of st.extraTags || []) {
+                    if (!(note.frontmatterTags || []).includes(it)) {
+                        relevantTagCounts.set(it, (relevantTagCounts.get(it) || 0) + 1);
+                    }
+                }
             }
         }
-        if (!tagsOk) continue;
+
+        // 1. If `onlyFrontmatterTags` is enabled, check all tagFilters strictly against `note.frontmatterTags`
+        if (onlyFrontmatterTags && tagFilters.length > 0) {
+            let fmOk = true;
+            for (const tf of tagFilters) {
+                const val = normalizeTagName(tf.value || "");
+                if (!val) continue;
+                const hit = (note.frontmatterTags || []).some(t => tagMatchesFilter(t, val));
+                if (tf.negated ? hit : !hit) {
+                    fmOk = false;
+                    break;
+                }
+            }
+            if (!fmOk) continue;
+        }
 
         // 2. Note-level link filters (when not scoped to sub-task level)
         if (!filterLinksOnSubtaskLevel && linkFilters.length > 0) {
@@ -563,11 +654,22 @@ function collectFilteredDifficultExercises(vaultIndex, criteria = {}) {
             if (!linksOk) continue;
         }
 
-        // 3. Extract marked sub-tasks (#schwer)
-        let subtasks = extractMarkedSubtasks(note.content, difficultTag, note.cache);
-        if (subtasks.length === 0) continue;
+        // 3. Filter individual sub-tasks by (frontmatterTags ∪ subtask.sectionTags) and optional sub-task link filters
+        let subtasks = rawSubtasks;
+        if (!onlyFrontmatterTags && tagFilters.length > 0) {
+            subtasks = subtasks.filter(st => {
+                const effectiveTags = [...(note.frontmatterTags || []), ...(st.sectionTags || [])];
+                for (const tf of tagFilters) {
+                    const val = normalizeTagName(tf.value || "");
+                    if (!val) continue;
+                    const hit = effectiveTags.some(t => tagMatchesFilter(t, val));
+                    if (tf.negated ? hit : !hit) return false;
+                }
+                return true;
+            });
+            if (subtasks.length === 0) continue;
+        }
 
-        // 4. Optional sub-task-level link filter (checks note frontmatter links + sub-task section links)
         if (filterLinksOnSubtaskLevel && linkFilters.length > 0) {
             subtasks = subtasks.filter(st => {
                 const combinedLinks = [...note.fmLinks, ...(st.sectionLinks || [])];
@@ -591,33 +693,32 @@ function collectFilteredDifficultExercises(vaultIndex, criteria = {}) {
         });
     }
 
+    const availableDifficultNoteTags = Array.from(relevantTagCounts.entries())
+        .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "de"));
+
     return {
         matchedNotes: results,
         matchedNotesCount: results.length,
         totalSubtasksCount,
-        scannedExerciseNotesCount: (vaultIndex.notes || []).length
+        scannedExerciseNotesCount: (vaultIndex.notes || []).length,
+        availableDifficultNoteTags
     };
 }
 
-/**
- * Formats a clickable Obsidian wikilink for a single sub-task checkbox item.
- * Uses `[[Note#Heading|Display]]` when the heading is safe (contains no `#`),
- * falling back to `[[Note|Display]]` when the heading itself contains `#tags`.
- */
 function formatSubtaskCheckboxLink(noteBasename, subtask) {
     if (subtask.fromFrontmatter || !subtask.headingRaw) {
         return `- [ ] [[${noteBasename}|${subtask.label}]]`;
     }
     if (!subtask.headingRaw.includes("#")) {
-        return `- [ ] [[${noteBasename}#${subtask.headingRaw}|${subtask.label}]]`;
+        return `- [ ] [[${noteBasename}#${subtasktaskSafeHeading(subtask.headingRaw)}|${subtask.label}]]`;
     }
     return `- [ ] [[${noteBasename}|${subtask.label}]]`;
 }
 
-/**
- * Formats the collected difficult exercises into Markdown with per-note headings
- * and checkable sub-task checkboxes (`- [ ] [[Note#Heading|Heading – sub-task]]`).
- */
+function subtasktaskSafeHeading(rawHeading) {
+    return String(rawHeading || "").trim();
+}
+
 function formatDifficultExercisesMarkdown(matchedNotes, opts = {}) {
     const lines = [];
     const totalSubtasks = matchedNotes.reduce((acc, n) => acc + n.subtasks.length, 0);
@@ -639,27 +740,28 @@ function formatDifficultExercisesMarkdown(matchedNotes, opts = {}) {
     return lines.join("\n").trim();
 }
 
-function buildExerciseFilterSummary(state) {
+function buildExerciseFilterSummary(state, effectiveTagFilters, effectiveLinkFilters) {
+    const tags = effectiveTagFilters || state.tagFilters || [];
+    const links = effectiveLinkFilters || state.linkFilters || [];
     const parts = [
         `#${normalizeTagName(state.exerciseNoteTag || "aufgaben")}`,
         `#${normalizeTagName(state.difficultTaskTag || "schwer")}`
     ];
-    for (const lf of state.linkFilters || []) {
+    for (const lf of links) {
         parts.push(`${lf.negated ? "-" : ""}[[${lf.value}]]`);
     }
-    if (state.filterLinksOnSubtaskLevel && (state.linkFilters || []).length > 0) {
+    if (state.filterLinksOnSubtaskLevel && links.length > 0) {
         parts.push("Teilaufgaben-Ebene");
     }
-    for (const tf of state.tagFilters || []) {
+    for (const tf of tags) {
         parts.push(`${tf.negated ? "-" : ""}#${tf.value}`);
+    }
+    if (state.onlyFrontmatterTags && tags.length > 0) {
+        parts.push("nur Frontmatter-Tags");
     }
     return parts.join(" · ");
 }
 
-/**
- * Creates the summary note in the vault using the chosen template (or default frontmatter),
- * inserting the generated difficult exercises list directly below YAML frontmatter.
- */
 async function generateDifficultExercisesNote(app, tp, matchedNotes, opts = {}) {
     const now = new Date();
     const tsPrefix = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, "0")}${String(now.getDate()).padStart(2, "0")}${String(now.getHours()).padStart(2, "0")}${String(now.getMinutes()).padStart(2, "0")}`;
@@ -786,8 +888,44 @@ function listFolders(app) {
     return Array.from(out).sort((a, b) => a.localeCompare(b, "de"));
 }
 
+function attachDynamicInputSuggest(app, tp, inputEl, getCandidatesFn, onChooseFn) {
+    const AbstractSuggestCls = tp?.obsidian?.AbstractInputSuggest;
+    if (!inputEl || typeof AbstractSuggestCls !== "function") return null;
+    try {
+        class DynamicSuggest extends AbstractSuggestCls {
+            getSuggestions(query) {
+                const raw = String(query || "").trim();
+                const isNeg = raw.startsWith("-") || raw.startsWith("!");
+                const cleanQ = (isNeg ? raw.slice(1) : raw).replace(/^#+|^\[\[|\]\]$/g, "").trim().toLowerCase();
+                const candidates = getCandidatesFn() || [];
+                return candidates
+                    .filter(c => !cleanQ || c.value.toLowerCase().includes(cleanQ) || (c.label || "").toLowerCase().includes(cleanQ))
+                    .slice(0, 60)
+                    .map(c => ({
+                        value: c.value,
+                        negated: isNeg,
+                        display: isNeg ? `-${c.label || c.value}` : (c.label || c.value)
+                    }));
+            }
+            renderSuggestion(item, el) {
+                if (el && typeof el.setText === "function") el.setText(item.display);
+                else if (el) el.textContent = item.display;
+            }
+            selectSuggestion(item) {
+                onChooseFn(item);
+                if (typeof this.close === "function") this.close();
+            }
+        }
+        return new DynamicSuggest(app, inputEl);
+    } catch (_) {
+        return null;
+    }
+}
+
 /**
  * Interactive Filter & Note Generation Modal for difficult exercises.
+ * Uses Obsidian's native `Modal` when available so `AbstractInputSuggest` popups,
+ * focus management, and keyboard shortcuts behave 100% natively.
  */
 function openDifficultExercisesModal(app, tp, initialIndex, initialState = {}) {
     return new Promise((resolve) => {
@@ -806,466 +944,528 @@ function openDifficultExercisesModal(app, tp, initialIndex, initialState = {}) {
             linkFilters: Array.isArray(initialState.linkFilters) ? [...initialState.linkFilters] : [],
             tagFilters: Array.isArray(initialState.tagFilters) ? [...initialState.tagFilters] : [],
             filterLinksOnSubtaskLevel: Boolean(initialState.filterLinksOnSubtaskLevel),
+            onlyFrontmatterTags: Boolean(initialState.onlyFrontmatterTags),
             templatePath: initialState.templatePath || "",
             targetFolder: initialState.targetFolder || "",
             noteTitle: initialState.noteTitle || "Schwere Aufgaben",
             useTimestamp: initialState.useTimestamp !== undefined ? Boolean(initialState.useTimestamp) : true
         };
 
-        const overlay = document.createElement("div");
-        overlay.style.cssText = `
-            position: fixed; inset: 0; z-index: var(--layer-modal, 50);
-            background: var(--background-modifier-cover, rgba(0, 0, 0, 0.5));
-            display: flex; align-items: center; justify-content: center;
-            padding: 20px; font-family: var(--font-interface, -apple-system, BlinkMacSystemFont, sans-serif);
-        `;
+        let resolved = false;
+        let closeContainer = () => {};
 
-        const modal = document.createElement("div");
-        modal.style.cssText = `
-            width: min(760px, 94vw); max-height: 88vh;
-            background: var(--modal-background, var(--background-primary));
-            color: var(--text-normal);
-            border: 1px solid var(--modal-border-color, var(--background-modifier-border));
-            border-radius: var(--modal-radius, 10px);
-            box-shadow: var(--shadow-l, 0 12px 32px rgba(0, 0, 0, 0.35));
-            display: flex; flex-direction: column; overflow: hidden;
-        `;
-        overlay.appendChild(modal);
+        const buildModalContent = (hostEl) => {
+            const cardStyle = "background: var(--background-secondary); border: 1px solid var(--background-modifier-border); border-radius: var(--radius-m, 6px); padding: 11px 13px; margin-bottom: 10px; box-sizing: border-box;";
+            const inputStyle = "padding: 6px 9px; border-radius: var(--input-radius, 5px); border: 1px solid var(--background-modifier-border); background: var(--background-modifier-form-field, var(--background-primary)); color: var(--text-normal); font-size: 0.88em; box-sizing: border-box;";
+            const labelStyle = "font-size: 0.84em; font-weight: 600; color: var(--text-normal); display: block; margin-bottom: 6px;";
 
-        let closed = false;
-        const closeModal = (val = null) => {
-            if (closed) return;
-            closed = true;
-            if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
-            resolve(val);
-        };
-        overlay.addEventListener("click", (e) => {
-            if (e.target === overlay) closeModal(null);
-        });
+            const titleEl = document.createElement("div");
+            titleEl.style.cssText = "font-size: 1.05em; font-weight: 600; color: var(--text-normal); margin-bottom: 12px;";
+            titleEl.textContent = "Schwere Teilaufgaben filtern & sammeln";
+            hostEl.appendChild(titleEl);
 
-        const header = document.createElement("div");
-        header.style.cssText = `
-            display: flex; justify-content: space-between; align-items: center; gap: 12px;
-            padding: 12px 18px; background: var(--background-secondary);
-            border-bottom: 1px solid var(--background-modifier-border);
-        `;
-        const titleEl = document.createElement("div");
-        titleEl.style.cssText = "font-size: 1.02em; font-weight: 600; color: var(--text-normal);";
-        titleEl.textContent = "Schwere Teilaufgaben filtern & sammeln";
+            const previewStatus = document.createElement("div");
+            previewStatus.style.cssText = "font-size: 0.86em; color: var(--text-muted); padding: 8px 12px; margin-bottom: 10px; border-radius: var(--radius-m, 6px); border: 1px solid var(--background-modifier-border); background: var(--background-secondary);";
 
-        const btnClose = document.createElement("button");
-        btnClose.type = "button";
-        btnClose.textContent = "×";
-        btnClose.style.cssText = "background: transparent; border: none; color: var(--text-muted); font-size: 1.25em; line-height: 1; cursor: pointer; padding: 4px 8px;";
-        btnClose.addEventListener("click", () => closeModal(null));
+            let refreshTimer = null;
+            let linkInputEl = null;
+            let tagInputEl = null;
+            let renderTagQuickPills = () => {};
+            let renderTagChips = () => {};
 
-        header.appendChild(titleEl);
-        header.appendChild(btnClose);
-        modal.appendChild(header);
+            const getEffectiveTags = () =>
+                mergeCommittedAndPendingFilters(state.tagFilters, tagInputEl ? tagInputEl.value : "", true);
+            const getEffectiveLinks = () =>
+                mergeCommittedAndPendingFilters(state.linkFilters, linkInputEl ? linkInputEl.value : "", false);
 
-        const body = document.createElement("div");
-        body.style.cssText = "flex: 1; overflow-y: auto; padding: 16px 18px; display: flex; flex-direction: column; gap: 12px; box-sizing: border-box;";
-        modal.appendChild(body);
+            const refreshLiveCount = () => {
+                const effTags = getEffectiveTags();
+                const effLinks = getEffectiveLinks();
+                const res = collectFilteredDifficultExercises(currentIndex, {
+                    difficultTaskTag: state.difficultTaskTag,
+                    tagFilters: effTags,
+                    linkFilters: effLinks,
+                    filterLinksOnSubtaskLevel: state.filterLinksOnSubtaskLevel,
+                    onlyFrontmatterTags: state.onlyFrontmatterTags
+                });
+                renderTagQuickPills(res.availableDifficultNoteTags || []);
+                previewStatus.textContent = `${res.totalSubtasksCount} markierte Teilaufgabe${res.totalSubtasksCount === 1 ? "" : "n"} (#${normalizeTagName(state.difficultTaskTag)}) in ${res.matchedNotesCount} von ${res.scannedExerciseNotesCount} #${normalizeTagName(state.exerciseNoteTag)}-Notizen gefunden.`;
+            };
 
-        const cardStyle = "background: var(--background-secondary); border: 1px solid var(--background-modifier-border); border-radius: var(--radius-m, 6px); padding: 11px 13px; box-sizing: border-box;";
-        const inputStyle = "padding: 6px 9px; border-radius: var(--input-radius, 5px); border: 1px solid var(--background-modifier-border); background: var(--background-modifier-form-field, var(--background-primary)); color: var(--text-normal); font-size: 0.88em; box-sizing: border-box;";
-        const labelStyle = "font-size: 0.84em; font-weight: 600; color: var(--text-normal); display: block; margin-bottom: 6px;";
+            const scheduleRefresh = (reindex = false) => {
+                if (refreshTimer) clearTimeout(refreshTimer);
+                refreshTimer = setTimeout(async () => {
+                    if (reindex) {
+                        previewStatus.textContent = "Durchsuche Aufgaben-Notizen...";
+                        currentIndex = await buildExerciseVaultIndex(app, {
+                            exerciseNoteTag: state.exerciseNoteTag,
+                            templateFolder: initialState.templateFolder
+                        });
+                    }
+                    refreshLiveCount();
+                }, reindex ? 220 : 60);
+            };
 
-        const previewStatus = document.createElement("div");
-        previewStatus.style.cssText = "font-size: 0.86em; color: var(--text-muted); padding: 8px 12px; border-radius: var(--radius-m, 6px); border: 1px solid var(--background-modifier-border); background: var(--background-secondary);";
+            // 1. Configurable Base Tags (Aufgaben-Tag & Schwierigkeits-Tag)
+            const baseCard = document.createElement("div");
+            baseCard.style.cssText = cardStyle;
+            const baseGrid = document.createElement("div");
+            baseGrid.style.cssText = "display: grid; grid-template-columns: 1fr 1fr; gap: 10px;";
 
-        let refreshTimer = null;
-        let linksDl = null;
-        let tagsDl = null;
-
-        const populateDatalists = () => {
-            if (linksDl) {
-                linksDl.innerHTML = "";
-                for (const [val] of (currentIndex.allLinks || []).slice(0, 200)) {
-                    const o = document.createElement("option");
-                    o.value = val;
-                    linksDl.appendChild(o);
-                }
-            }
-            if (tagsDl) {
-                tagsDl.innerHTML = "";
-                for (const [val] of (currentIndex.allTags || []).slice(0, 150)) {
-                    const o = document.createElement("option");
-                    o.value = val;
-                    tagsDl.appendChild(o);
-                }
-            }
-        };
-
-        const refreshLiveCount = () => {
-            const res = collectFilteredDifficultExercises(currentIndex, {
-                difficultTaskTag: state.difficultTaskTag,
-                tagFilters: state.tagFilters,
-                linkFilters: state.linkFilters,
-                filterLinksOnSubtaskLevel: state.filterLinksOnSubtaskLevel
+            const exCol = document.createElement("div");
+            const exLbl = document.createElement("label");
+            exLbl.style.cssText = labelStyle;
+            exLbl.textContent = "Aufgaben-Notiz-Tag:";
+            const exInp = document.createElement("input");
+            exInp.type = "text";
+            exInp.value = state.exerciseNoteTag;
+            exInp.placeholder = "aufgaben";
+            exInp.style.cssText = `${inputStyle} width: 100%;`;
+            exInp.addEventListener("input", () => {
+                state.exerciseNoteTag = normalizeTagName(exInp.value) || "aufgaben";
+                scheduleRefresh(true);
             });
-            previewStatus.textContent = `${res.totalSubtasksCount} markierte Teilaufgabe${res.totalSubtasksCount === 1 ? "" : "n"} (#${normalizeTagName(state.difficultTaskTag)}) in ${res.matchedNotesCount} von ${res.scannedExerciseNotesCount} #${normalizeTagName(state.exerciseNoteTag)}-Notizen gefunden.`;
-        };
-
-        const scheduleRefresh = (reindex = false) => {
-            if (refreshTimer) clearTimeout(refreshTimer);
-            refreshTimer = setTimeout(async () => {
-                if (reindex) {
-                    previewStatus.textContent = "Durchsuche Aufgaben-Notizen...";
-                    currentIndex = await buildExerciseVaultIndex(app, {
-                        exerciseNoteTag: state.exerciseNoteTag,
-                        templateFolder: initialState.templateFolder
-                    });
-                    populateDatalists();
+            attachDynamicInputSuggest(
+                app,
+                tp,
+                exInp,
+                () => (currentIndex.allTags || []).map(([t, c]) => ({ value: t, label: `#${t} (${c})` })),
+                (item) => {
+                    exInp.value = item.value;
+                    state.exerciseNoteTag = item.value;
+                    scheduleRefresh(true);
                 }
-                refreshLiveCount();
-            }, reindex ? 220 : 80);
-        };
+            );
+            exCol.appendChild(exLbl);
+            exCol.appendChild(exInp);
 
-        // 1. Configurable Base Tags (Aufgaben-Tag & Schwierigkeits-Tag)
-        const baseCard = document.createElement("div");
-        baseCard.style.cssText = cardStyle;
-        const baseGrid = document.createElement("div");
-        baseGrid.style.cssText = "display: grid; grid-template-columns: 1fr 1fr; gap: 10px;";
+            const diffCol = document.createElement("div");
+            const diffLbl = document.createElement("label");
+            diffLbl.style.cssText = labelStyle;
+            diffLbl.textContent = "Markierungs-Tag für Teilaufgaben:";
+            const diffInp = document.createElement("input");
+            diffInp.type = "text";
+            diffInp.value = state.difficultTaskTag;
+            diffInp.placeholder = "schwer";
+            diffInp.style.cssText = `${inputStyle} width: 100%;`;
+            diffInp.addEventListener("input", () => {
+                state.difficultTaskTag = normalizeTagName(diffInp.value) || "schwer";
+                scheduleRefresh(false);
+            });
+            attachDynamicInputSuggest(
+                app,
+                tp,
+                diffInp,
+                () => (currentIndex.allTags || []).map(([t, c]) => ({ value: t, label: `#${t} (${c})` })),
+                (item) => {
+                    diffInp.value = item.value;
+                    state.difficultTaskTag = item.value;
+                    scheduleRefresh(false);
+                }
+            );
+            diffCol.appendChild(diffLbl);
+            diffCol.appendChild(diffInp);
 
-        const exCol = document.createElement("div");
-        const exLbl = document.createElement("label");
-        exLbl.style.cssText = labelStyle;
-        exLbl.textContent = "Aufgaben-Notiz-Tag (Standard aus Einstellungen):";
-        const exInp = document.createElement("input");
-        exInp.type = "text";
-        exInp.value = state.exerciseNoteTag;
-        exInp.placeholder = "aufgaben";
-        exInp.style.cssText = `${inputStyle} width: 100%;`;
-        exInp.addEventListener("input", () => {
-            state.exerciseNoteTag = normalizeTagName(exInp.value) || "aufgaben";
-            scheduleRefresh(true);
-        });
-        exCol.appendChild(exLbl);
-        exCol.appendChild(exInp);
+            baseGrid.appendChild(exCol);
+            baseGrid.appendChild(diffCol);
+            baseCard.appendChild(baseGrid);
+            hostEl.appendChild(baseCard);
 
-        const diffCol = document.createElement("div");
-        const diffLbl = document.createElement("label");
-        diffLbl.style.cssText = labelStyle;
-        diffLbl.textContent = "Markierungs-Tag für Teilaufgaben:";
-        const diffInp = document.createElement("input");
-        diffInp.type = "text";
-        diffInp.value = state.difficultTaskTag;
-        diffInp.placeholder = "schwer";
-        diffInp.style.cssText = `${inputStyle} width: 100%;`;
-        diffInp.addEventListener("input", () => {
-            state.difficultTaskTag = normalizeTagName(diffInp.value) || "schwer";
-            scheduleRefresh(false);
-        });
-        diffCol.appendChild(diffLbl);
-        diffCol.appendChild(diffInp);
+            // Helper for chip filter boxes with native AbstractInputSuggest + live uncommitted input
+            function buildChipFilterBox({ label, placeholder, listRef, extraControl, stripHash = false, getSuggestionsFn, topSlotEl = null }) {
+                const box = document.createElement("div");
+                box.style.cssText = cardStyle;
 
-        baseGrid.appendChild(exCol);
-        baseGrid.appendChild(diffCol);
-        baseCard.appendChild(baseGrid);
-        body.appendChild(baseCard);
+                const hdr = document.createElement("div");
+                hdr.style.cssText = "display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px; flex-wrap: wrap;";
+                const lbl = document.createElement("label");
+                lbl.style.cssText = "font-size: 0.84em; font-weight: 600; color: var(--text-normal);";
+                lbl.textContent = label;
+                hdr.appendChild(lbl);
+                if (extraControl) hdr.appendChild(extraControl);
+                box.appendChild(hdr);
 
-        // Helper for chip filter boxes
-        function buildChipFilterBox({ label, placeholder, datalistId, listRef, extraControl, stripHash = false }) {
-            const box = document.createElement("div");
-            box.style.cssText = cardStyle;
+                if (topSlotEl) {
+                    box.appendChild(topSlotEl);
+                }
 
-            const hdr = document.createElement("div");
-            hdr.style.cssText = "display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px; flex-wrap: wrap;";
-            const lbl = document.createElement("label");
-            lbl.style.cssText = "font-size: 0.84em; font-weight: 600; color: var(--text-normal);";
-            lbl.textContent = label;
-            hdr.appendChild(lbl);
-            if (extraControl) hdr.appendChild(extraControl);
-            box.appendChild(hdr);
+                const chipWrap = document.createElement("div");
+                chipWrap.style.cssText = "display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 6px;";
 
-            const chipWrap = document.createElement("div");
-            chipWrap.style.cssText = "display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 6px;";
+                const renderChips = () => {
+                    chipWrap.innerHTML = "";
+                    chipWrap.style.display = listRef.length > 0 ? "flex" : "none";
+                    listRef.forEach((item, idx) => {
+                        const chip = document.createElement("span");
+                        chip.style.cssText = `
+                            display: inline-flex; align-items: center; gap: 5px;
+                            padding: 2px 8px; border-radius: var(--radius-s, 4px); font-size: 0.82em;
+                            border: 1px solid ${item.negated ? "var(--text-error, var(--background-modifier-border))" : "var(--interactive-accent)"};
+                            background: var(--background-modifier-hover);
+                            color: var(--text-normal);
+                        `;
+                        const txt = document.createElement("span");
+                        txt.textContent = `${item.negated ? "-" : ""}${stripHash ? "#" : ""}${item.value}`;
+                        const rm = document.createElement("button");
+                        rm.type = "button";
+                        rm.textContent = "×";
+                        rm.style.cssText = "background: transparent; border: none; color: var(--text-muted); cursor: pointer; padding: 0; font-size: 1.05em; line-height: 1;";
+                        rm.addEventListener("click", () => {
+                            listRef.splice(idx, 1);
+                            renderChips();
+                            scheduleRefresh(false);
+                        });
+                        chip.appendChild(txt);
+                        chip.appendChild(rm);
+                        chipWrap.appendChild(chip);
+                    });
+                };
 
-            const renderChips = () => {
-                chipWrap.innerHTML = "";
-                chipWrap.style.display = listRef.length > 0 ? "flex" : "none";
-                listRef.forEach((item, idx) => {
-                    const chip = document.createElement("span");
-                    chip.style.cssText = `
-                        display: inline-flex; align-items: center; gap: 5px;
-                        padding: 2px 8px; border-radius: var(--radius-s, 4px); font-size: 0.82em;
-                        border: 1px solid ${item.negated ? "var(--text-error, var(--background-modifier-border))" : "var(--interactive-accent)"};
-                        background: var(--background-modifier-hover);
-                        color: var(--text-normal);
-                    `;
-                    const txt = document.createElement("span");
-                    txt.textContent = `${item.negated ? "-" : ""}${item.value}`;
-                    const rm = document.createElement("button");
-                    rm.type = "button";
-                    rm.textContent = "×";
-                    rm.style.cssText = "background: transparent; border: none; color: var(--text-muted); cursor: pointer; padding: 0; font-size: 1.05em; line-height: 1;";
-                    rm.addEventListener("click", () => {
-                        listRef.splice(idx, 1);
-                        renderChips();
+                const row = document.createElement("div");
+                row.style.cssText = "display: flex; gap: 6px;";
+
+                const inp = document.createElement("input");
+                inp.type = "text";
+                inp.placeholder = placeholder;
+                inp.style.cssText = `${inputStyle} flex: 1;`;
+
+                const addBtn = document.createElement("button");
+                addBtn.type = "button";
+                addBtn.textContent = "Hinzufügen";
+                addBtn.style.cssText = "padding: 5px 11px; border-radius: var(--button-radius, 5px); border: 1px solid var(--background-modifier-border); background: var(--interactive-normal, var(--background-primary)); color: var(--text-normal); cursor: pointer; font-size: 0.83em;";
+
+                const commitRawValue = (rawStr) => {
+                    const parsed = parsePendingChipTokens(rawStr, stripHash);
+                    if (parsed.length === 0) return;
+                    for (const p of parsed) {
+                        const existingIdx = listRef.findIndex(x => x.value.toLowerCase() === p.value.toLowerCase());
+                        if (existingIdx >= 0) {
+                            listRef[existingIdx].negated = p.negated;
+                        } else {
+                            listRef.push(p);
+                        }
+                    }
+                    inp.value = "";
+                    renderChips();
+                    scheduleRefresh(false);
+                };
+
+                addBtn.addEventListener("click", () => commitRawValue(inp.value));
+                inp.addEventListener("input", () => scheduleRefresh(false));
+                inp.addEventListener("keydown", (e) => {
+                    if (e.key === "Enter") {
+                        e.preventDefault();
+                        commitRawValue(inp.value);
+                    }
+                });
+
+                attachDynamicInputSuggest(app, tp, inp, getSuggestionsFn, (chosen) => {
+                    const existingIdx = listRef.findIndex(x => x.value.toLowerCase() === chosen.value.toLowerCase());
+                    if (existingIdx >= 0) {
+                        listRef[existingIdx].negated = Boolean(chosen.negated);
+                    } else {
+                        listRef.push({ value: chosen.value, negated: Boolean(chosen.negated) });
+                    }
+                    inp.value = "";
+                    renderChips();
+                    scheduleRefresh(false);
+                });
+
+                row.appendChild(inp);
+                row.appendChild(addBtn);
+                box.appendChild(chipWrap);
+                box.appendChild(row);
+                renderChips();
+                return { box, inp, renderChips };
+            }
+
+            // 2. Link Filter (Frontmatter + Body) + Sub-task-level toggle
+            const subToggleLbl = document.createElement("label");
+            subToggleLbl.style.cssText = "display: inline-flex; align-items: center; gap: 5px; font-size: 0.8em; color: var(--text-muted); cursor: pointer;";
+            const subToggleCb = document.createElement("input");
+            subToggleCb.type = "checkbox";
+            subToggleCb.checked = state.filterLinksOnSubtaskLevel;
+            subToggleCb.addEventListener("change", () => {
+                state.filterLinksOnSubtaskLevel = subToggleCb.checked;
+                scheduleRefresh(false);
+            });
+            subToggleLbl.appendChild(subToggleCb);
+            subToggleLbl.appendChild(document.createTextNode("Nur Teilaufgaben mit diesem Link"));
+
+            const linkSection = buildChipFilterBox({
+                label: "Verwendete Links (Frontmatter & Inhalt, UND-verknüpft, mit '-' negierbar):",
+                placeholder: "Verlinkte Notiz/Thema suchen (Vorschlagsliste oder direkt tippen)...",
+                listRef: state.linkFilters,
+                extraControl: subToggleLbl,
+                stripHash: false,
+                getSuggestionsFn: () => (currentIndex.allLinks || []).map(([l, c]) => ({
+                    value: l,
+                    label: `${l} (${c})`
+                }))
+            });
+            linkInputEl = linkSection.inp;
+            hostEl.appendChild(linkSection.box);
+
+            // 3. Tag Filter (with clickable quick-tag pills + "Nur Frontmatter-Tags" toggle + native Suggestor)
+            const fmOnlyLbl = document.createElement("label");
+            fmOnlyLbl.style.cssText = "display: inline-flex; align-items: center; gap: 5px; font-size: 0.8em; color: var(--text-muted); cursor: pointer;";
+            const fmOnlyCb = document.createElement("input");
+            fmOnlyCb.type = "checkbox";
+            fmOnlyCb.checked = state.onlyFrontmatterTags;
+            fmOnlyCb.addEventListener("change", () => {
+                state.onlyFrontmatterTags = fmOnlyCb.checked;
+                scheduleRefresh(false);
+            });
+            fmOnlyLbl.appendChild(fmOnlyCb);
+            fmOnlyLbl.appendChild(document.createTextNode("Nur Frontmatter-Tags"));
+
+            const quickTagPillsWrap = document.createElement("div");
+            quickTagPillsWrap.style.cssText = "display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 7px;";
+
+            const tagSection = buildChipFilterBox({
+                label: "Tags der Aufgaben-Notiz (UND-verknüpft, mit '-' negierbar):",
+                placeholder: "Tag suchen oder klicken (z. B. WS-26-... oder -ausgelassen)...",
+                listRef: state.tagFilters,
+                extraControl: fmOnlyLbl,
+                stripHash: true,
+                topSlotEl: quickTagPillsWrap,
+                getSuggestionsFn: () => {
+                    const baseList = state.onlyFrontmatterTags
+                        ? (currentIndex.allFrontmatterTags || [])
+                        : (currentIndex.allTags || []);
+                    return baseList
+                        .filter(([t]) => !tagMatchesFilter(t, state.exerciseNoteTag))
+                        .map(([t, c]) => ({ value: t, label: `#${t} (${c})` }));
+                }
+            });
+            tagInputEl = tagSection.inp;
+            renderTagChips = tagSection.renderChips;
+
+            const genericNoiseTags = new Set(["baby", "flashcards", "addedbycode"]);
+            renderTagQuickPills = (difficultNoteTagCounts) => {
+                quickTagPillsWrap.innerHTML = "";
+                const exNorm = normalizeTagName(state.exerciseNoteTag).toLowerCase();
+                const diffNorm = normalizeTagName(state.difficultTaskTag).toLowerCase();
+                const filteredPills = (difficultNoteTagCounts || [])
+                    .filter(([t]) => {
+                        const low = t.toLowerCase();
+                        return low !== exNorm && low !== diffNorm && !genericNoiseTags.has(low);
+                    })
+                    .slice(0, 14);
+
+                quickTagPillsWrap.style.display = filteredPills.length > 0 ? "flex" : "none";
+                for (const [tName, tCount] of filteredPills) {
+                    const active = state.tagFilters.find(x => x.value.toLowerCase() === tName.toLowerCase());
+                    const pill = document.createElement("button");
+                    pill.type = "button";
+                    pill.textContent = `${active?.negated ? "-" : ""}#${tName} (${tCount})`;
+                    pill.style.cssText = active
+                        ? "padding: 2px 8px; font-size: 0.78em; font-weight: 600; border-radius: var(--radius-s, 4px); border: 1px solid var(--interactive-accent); background: var(--interactive-accent); color: var(--text-on-accent, #ffffff); cursor: pointer;"
+                        : "padding: 2px 8px; font-size: 0.78em; font-weight: 500; border-radius: var(--radius-s, 4px); border: 1px solid var(--background-modifier-border); background: var(--background-primary); color: var(--text-muted); cursor: pointer;";
+                    pill.addEventListener("click", () => {
+                        const idx = state.tagFilters.findIndex(x => x.value.toLowerCase() === tName.toLowerCase());
+                        if (idx >= 0) {
+                            state.tagFilters.splice(idx, 1);
+                        } else {
+                            state.tagFilters.push({ value: tName, negated: false });
+                        }
+                        renderTagChips();
                         scheduleRefresh(false);
                     });
-                    chip.appendChild(txt);
-                    chip.appendChild(rm);
-                    chipWrap.appendChild(chip);
-                });
+                    quickTagPillsWrap.appendChild(pill);
+                }
             };
 
-            const row = document.createElement("div");
-            row.style.cssText = "display: flex; gap: 6px;";
+            hostEl.appendChild(tagSection.box);
 
-            const inp = document.createElement("input");
-            inp.type = "text";
-            inp.placeholder = placeholder;
-            inp.setAttribute("list", datalistId);
-            inp.style.cssText = `${inputStyle} flex: 1;`;
+            // Live preview status
+            hostEl.appendChild(previewStatus);
 
-            const dl = document.createElement("datalist");
-            dl.id = datalistId;
+            // 4. Note generation options
+            const noteCard = document.createElement("div");
+            noteCard.style.cssText = cardStyle;
 
-            const addBtn = document.createElement("button");
-            addBtn.type = "button";
-            addBtn.textContent = "Hinzufügen";
-            addBtn.style.cssText = "padding: 5px 11px; border-radius: var(--button-radius, 5px); border: 1px solid var(--background-modifier-border); background: var(--interactive-normal, var(--background-primary)); color: var(--text-normal); cursor: pointer; font-size: 0.83em;";
+            const noteHdr = document.createElement("div");
+            noteHdr.style.cssText = labelStyle;
+            noteHdr.textContent = "Optionen für die generierte Übersichtsnotiz:";
+            noteCard.appendChild(noteHdr);
 
-            const commit = () => {
-                let raw = inp.value.trim();
-                if (!raw) return;
-                let negated = false;
-                if (raw.startsWith("-") || raw.startsWith("!")) {
-                    negated = true;
-                    raw = raw.slice(1).trim();
+            const noteGrid = document.createElement("div");
+            noteGrid.style.cssText = "display: grid; grid-template-columns: 1fr 1fr; gap: 8px;";
+
+            const tplItems = [
+                { path: "", label: "-- Standard-Frontmatter (kein Template) --" },
+                ...templates
+            ];
+            const initialTplItem = templates.find(t => t.path === state.templatePath);
+            const tplInp = document.createElement("input");
+            tplInp.type = "text";
+            tplInp.placeholder = "Template suchen... (leer = Standard)";
+            tplInp.value = initialTplItem ? initialTplItem.label : "";
+            tplInp.style.cssText = `${inputStyle} width: 100%;`;
+
+            tplInp.addEventListener("input", () => {
+                const clean = String(tplInp.value || "").trim().toLowerCase();
+                if (!clean) {
+                    state.templatePath = "";
+                    return;
                 }
-                if (stripHash) raw = raw.replace(/^#/, "").trim();
-                else raw = raw.replace(/^\[\[|\]\]$/g, "").trim();
-                if (!raw) return;
-                const dup = listRef.some(x => x.value.toLowerCase() === raw.toLowerCase() && x.negated === negated);
-                if (!dup) listRef.push({ value: raw, negated });
-                inp.value = "";
-                renderChips();
-                scheduleRefresh(false);
-            };
-
-            addBtn.addEventListener("click", commit);
-            inp.addEventListener("keydown", (e) => {
-                if (e.key === "Enter") {
-                    e.preventDefault();
-                    commit();
-                }
+                const match = templates.find(t => t.label.toLowerCase() === clean || t.path.toLowerCase() === clean);
+                state.templatePath = match ? match.path : "";
             });
 
-            row.appendChild(inp);
-            row.appendChild(addBtn);
-            box.appendChild(chipWrap);
-            box.appendChild(row);
-            box.appendChild(dl);
-            renderChips();
-            return { box, dl };
-        }
-
-        // 2. Link Filter (Frontmatter + Body) + Sub-task-level toggle
-        const subToggleLbl = document.createElement("label");
-        subToggleLbl.style.cssText = "display: inline-flex; align-items: center; gap: 5px; font-size: 0.8em; color: var(--text-muted); cursor: pointer;";
-        const subToggleCb = document.createElement("input");
-        subToggleCb.type = "checkbox";
-        subToggleCb.checked = state.filterLinksOnSubtaskLevel;
-        subToggleCb.addEventListener("change", () => {
-            state.filterLinksOnSubtaskLevel = subToggleCb.checked;
-            scheduleRefresh(false);
-        });
-        subToggleLbl.appendChild(subToggleCb);
-        subToggleLbl.appendChild(document.createTextNode("Nur Teilaufgaben mit diesem Link"));
-
-        const linkSection = buildChipFilterBox({
-            label: "Verwendete Links (Frontmatter & Inhalt, UND-verknüpft, mit '-' negierbar):",
-            placeholder: "Verlinkte Notiz/Thema eingeben und Enter drücken...",
-            datalistId: "academic-work-ex-links-dl",
-            listRef: state.linkFilters,
-            extraControl: subToggleLbl,
-            stripHash: false
-        });
-        linksDl = linkSection.dl;
-        body.appendChild(linkSection.box);
-
-        // 3. Additional Tag Filter
-        const tagSection = buildChipFilterBox({
-            label: "Zusätzliche Tags (UND-verknüpft, mit '-' negierbar, z. B. kurs-tag oder -ausgelassen):",
-            placeholder: "Tag eingeben und Enter drücken...",
-            datalistId: "academic-work-ex-tags-dl",
-            listRef: state.tagFilters,
-            stripHash: true
-        });
-        tagsDl = tagSection.dl;
-        body.appendChild(tagSection.box);
-
-        populateDatalists();
-
-        // Live preview status
-        body.appendChild(previewStatus);
-
-        // 4. Note generation options
-        const noteCard = document.createElement("div");
-        noteCard.style.cssText = cardStyle;
-
-        const noteHdr = document.createElement("div");
-        noteHdr.style.cssText = labelStyle;
-        noteHdr.textContent = "Optionen für die generierte Übersichtsnotiz:";
-        noteCard.appendChild(noteHdr);
-
-        const noteGrid = document.createElement("div");
-        noteGrid.style.cssText = "display: grid; grid-template-columns: 1fr 1fr; gap: 8px;";
-
-        const tplItems = [
-            { path: "", label: "-- Standard-Frontmatter (kein Template) --" },
-            ...templates
-        ];
-        const initialTplItem = templates.find(t => t.path === state.templatePath);
-        const tplInp = document.createElement("input");
-        tplInp.type = "text";
-        tplInp.placeholder = "Template suchen... (leer = Standard)";
-        tplInp.value = initialTplItem ? initialTplItem.label : "";
-        tplInp.setAttribute("list", "academic-work-ex-tpl-dl");
-        tplInp.style.cssText = `${inputStyle} width: 100%;`;
-
-        const tplDl = document.createElement("datalist");
-        tplDl.id = "academic-work-ex-tpl-dl";
-        for (const t of templates) {
-            const o = document.createElement("option");
-            o.value = t.label;
-            tplDl.appendChild(o);
-        }
-
-        const resolveTplInput = (val) => {
-            const clean = String(val || "").trim();
-            if (!clean) {
-                state.templatePath = "";
-                return;
-            }
-            const low = clean.toLowerCase();
-            const match = templates.find(t =>
-                t.label.toLowerCase() === low ||
-                t.path.toLowerCase() === low
+            attachDynamicInputSuggest(
+                app,
+                tp,
+                tplInp,
+                () => tplItems.map(it => ({ value: it.path, label: it.label })),
+                (chosen) => {
+                    state.templatePath = chosen.value || "";
+                    const found = tplItems.find(it => it.path === chosen.value);
+                    tplInp.value = chosen.value && found ? found.label : "";
+                }
             );
-            state.templatePath = match ? match.path : "";
+
+            const titleInp = document.createElement("input");
+            titleInp.type = "text";
+            titleInp.placeholder = "Notiztitel (z. B. Schwere Aufgaben)";
+            titleInp.value = state.noteTitle;
+            titleInp.style.cssText = `${inputStyle} width: 100%;`;
+            titleInp.addEventListener("input", () => { state.noteTitle = titleInp.value; });
+
+            const folderInp = document.createElement("input");
+            folderInp.type = "text";
+            folderInp.placeholder = "Zielordner (leer = Vault-Root)";
+            folderInp.value = state.targetFolder;
+            folderInp.style.cssText = `${inputStyle} width: 100%; grid-column: span 2;`;
+            folderInp.addEventListener("input", () => { state.targetFolder = folderInp.value.trim(); });
+
+            attachDynamicInputSuggest(
+                app,
+                tp,
+                folderInp,
+                () => folders.filter(Boolean).map(f => ({ value: f, label: f })),
+                (chosen) => {
+                    state.targetFolder = chosen.value;
+                    folderInp.value = chosen.value;
+                }
+            );
+
+            noteGrid.appendChild(tplInp);
+            noteGrid.appendChild(titleInp);
+            noteGrid.appendChild(folderInp);
+            noteCard.appendChild(noteGrid);
+
+            const tsLabel = document.createElement("label");
+            tsLabel.style.cssText = "display: inline-flex; align-items: center; gap: 6px; margin-top: 8px; font-size: 0.82em; color: var(--text-muted); cursor: pointer;";
+            const tsCb = document.createElement("input");
+            tsCb.type = "checkbox";
+            tsCb.checked = state.useTimestamp;
+            tsCb.addEventListener("change", () => { state.useTimestamp = tsCb.checked; });
+            tsLabel.appendChild(tsCb);
+            tsLabel.appendChild(document.createTextNode("Zeitstempel-Präfix im Dateinamen (YYYYMMDDHHmm - ...)"));
+            noteCard.appendChild(tsLabel);
+
+            hostEl.appendChild(noteCard);
+
+            // Footer
+            const footer = document.createElement("div");
+            footer.style.cssText = "display: flex; justify-content: flex-end; align-items: center; gap: 8px; margin-top: 4px;";
+
+            const cancelBtn = document.createElement("button");
+            cancelBtn.type = "button";
+            cancelBtn.textContent = "Abbrechen";
+            cancelBtn.style.cssText = "padding: 7px 14px; border-radius: var(--button-radius, 5px); border: 1px solid var(--background-modifier-border); background: var(--interactive-normal, var(--background-primary)); color: var(--text-normal); cursor: pointer; font-weight: 500; font-size: 0.88em;";
+            cancelBtn.addEventListener("click", () => {
+                if (!resolved) {
+                    resolved = true;
+                    closeContainer();
+                    resolve(null);
+                }
+            });
+
+            const createBtn = document.createElement("button");
+            createBtn.type = "button";
+            createBtn.textContent = "Übersichtsnotiz erstellen";
+            createBtn.style.cssText = "padding: 7px 15px; border-radius: var(--button-radius, 5px); border: none; background: var(--interactive-accent); color: var(--text-on-accent, #ffffff); cursor: pointer; font-weight: 600; font-size: 0.88em;";
+
+            createBtn.addEventListener("click", async () => {
+                const effTags = getEffectiveTags();
+                const effLinks = getEffectiveLinks();
+                const col = collectFilteredDifficultExercises(currentIndex, {
+                    difficultTaskTag: state.difficultTaskTag,
+                    tagFilters: effTags,
+                    linkFilters: effLinks,
+                    filterLinksOnSubtaskLevel: state.filterLinksOnSubtaskLevel,
+                    onlyFrontmatterTags: state.onlyFrontmatterTags
+                });
+                if (col.matchedNotes.length === 0) {
+                    if (typeof Notice !== "undefined") {
+                        new Notice("Keine passenden markierten Teilaufgaben gefunden.", 3500);
+                    }
+                    return;
+                }
+                const summary = buildExerciseFilterSummary(state, effTags, effLinks);
+                const createdFile = await generateDifficultExercisesNote(app, tp, col.matchedNotes, {
+                    templatePath: state.templatePath,
+                    targetFolder: state.targetFolder,
+                    noteTitle: state.noteTitle,
+                    useTimestamp: state.useTimestamp,
+                    filterSummary: summary
+                });
+                if (!resolved) {
+                    resolved = true;
+                    closeContainer();
+                    resolve({ ...col, file: createdFile, state: { ...state, tagFilters: effTags, linkFilters: effLinks } });
+                }
+            });
+
+            footer.appendChild(cancelBtn);
+            footer.appendChild(createBtn);
+            hostEl.appendChild(footer);
+
+            refreshLiveCount();
         };
-        tplInp.addEventListener("input", () => resolveTplInput(tplInp.value));
 
-        const AbstractSuggestCls = tp?.obsidian?.AbstractInputSuggest;
-        if (typeof AbstractSuggestCls === "function") {
-            try {
-                class ExerciseTemplateSuggest extends AbstractSuggestCls {
-                    getSuggestions(query) {
-                        const q = String(query || "").trim().toLowerCase();
-                        return tplItems
-                            .filter(it => !q || it.label.toLowerCase().includes(q) || it.path.toLowerCase().includes(q))
-                            .slice(0, 60);
+        const ModalBase = tp?.obsidian?.Modal;
+        if (typeof ModalBase === "function") {
+            class DifficultExercisesModal extends ModalBase {
+                onOpen() {
+                    if (this.modalEl) {
+                        this.modalEl.style.width = "min(760px, 94vw)";
+                        this.modalEl.style.maxWidth = "760px";
                     }
-                    renderSuggestion(item, el) {
-                        if (el && typeof el.setText === "function") el.setText(item.label);
-                        else if (el) el.textContent = item.label;
-                    }
-                    selectSuggestion(item) {
-                        state.templatePath = item.path || "";
-                        tplInp.value = item.path ? item.label : "";
-                        if (typeof this.close === "function") this.close();
+                    this.contentEl.empty();
+                    buildModalContent(this.contentEl);
+                }
+                onClose() {
+                    this.contentEl.empty();
+                    if (!resolved) {
+                        resolved = true;
+                        resolve(null);
                     }
                 }
-                new ExerciseTemplateSuggest(app, tplInp);
-            } catch (_) {}
-        }
-
-        const titleInp = document.createElement("input");
-        titleInp.type = "text";
-        titleInp.placeholder = "Notiztitel (z. B. Schwere Aufgaben)";
-        titleInp.value = state.noteTitle;
-        titleInp.style.cssText = `${inputStyle} width: 100%;`;
-        titleInp.addEventListener("input", () => { state.noteTitle = titleInp.value; });
-
-        const folderInp = document.createElement("input");
-        folderInp.type = "text";
-        folderInp.placeholder = "Zielordner (leer = Vault-Root)";
-        folderInp.value = state.targetFolder;
-        folderInp.setAttribute("list", "academic-work-ex-folders-dl");
-        folderInp.style.cssText = `${inputStyle} width: 100%; grid-column: span 2;`;
-        folderInp.addEventListener("input", () => { state.targetFolder = folderInp.value; });
-
-        const folderDl = document.createElement("datalist");
-        folderDl.id = "academic-work-ex-folders-dl";
-        for (const f of folders) {
-            if (!f) continue;
-            const o = document.createElement("option");
-            o.value = f;
-            folderDl.appendChild(o);
-        }
-
-        noteGrid.appendChild(tplInp);
-        noteGrid.appendChild(titleInp);
-        noteGrid.appendChild(folderInp);
-        noteCard.appendChild(noteGrid);
-        noteCard.appendChild(tplDl);
-        noteCard.appendChild(folderDl);
-
-        const tsLabel = document.createElement("label");
-        tsLabel.style.cssText = "display: inline-flex; align-items: center; gap: 6px; margin-top: 8px; font-size: 0.82em; color: var(--text-muted); cursor: pointer;";
-        const tsCb = document.createElement("input");
-        tsCb.type = "checkbox";
-        tsCb.checked = state.useTimestamp;
-        tsCb.addEventListener("change", () => { state.useTimestamp = tsCb.checked; });
-        tsLabel.appendChild(tsCb);
-        tsLabel.appendChild(document.createTextNode("Zeitstempel-Präfix im Dateinamen (YYYYMMDDHHmm - ...)"));
-        noteCard.appendChild(tsLabel);
-
-        body.appendChild(noteCard);
-
-        // Footer
-        const footer = document.createElement("div");
-        footer.style.cssText = `
-            display: flex; justify-content: flex-end; align-items: center; gap: 8px;
-            padding: 12px 18px; border-top: 1px solid var(--background-modifier-border);
-            background: var(--background-secondary);
-        `;
-
-        const cancelBtn = document.createElement("button");
-        cancelBtn.type = "button";
-        cancelBtn.textContent = "Abbrechen";
-        cancelBtn.style.cssText = "padding: 7px 14px; border-radius: var(--button-radius, 5px); border: 1px solid var(--background-modifier-border); background: var(--interactive-normal, var(--background-primary)); color: var(--text-normal); cursor: pointer; font-weight: 500; font-size: 0.88em;";
-        cancelBtn.addEventListener("click", () => closeModal(null));
-
-        const createBtn = document.createElement("button");
-        createBtn.type = "button";
-        createBtn.textContent = "Übersichtsnotiz erstellen";
-        createBtn.style.cssText = "padding: 7px 15px; border-radius: var(--button-radius, 5px); border: none; background: var(--interactive-accent); color: var(--text-on-accent, #ffffff); cursor: pointer; font-weight: 600; font-size: 0.88em;";
-
-        createBtn.addEventListener("click", async () => {
-            const col = collectFilteredDifficultExercises(currentIndex, {
-                difficultTaskTag: state.difficultTaskTag,
-                tagFilters: state.tagFilters,
-                linkFilters: state.linkFilters,
-                filterLinksOnSubtaskLevel: state.filterLinksOnSubtaskLevel
-            });
-            if (col.matchedNotes.length === 0) {
-                if (typeof Notice !== "undefined") {
-                    new Notice("Keine passenden markierten Teilaufgaben gefunden.", 3500);
-                }
-                return;
             }
-            const summary = buildExerciseFilterSummary(state);
-            const createdFile = await generateDifficultExercisesNote(app, tp, col.matchedNotes, {
-                templatePath: state.templatePath,
-                targetFolder: state.targetFolder,
-                noteTitle: state.noteTitle,
-                useTimestamp: state.useTimestamp,
-                filterSummary: summary
+            const inst = new DifficultExercisesModal(app);
+            closeContainer = () => inst.close();
+            inst.open();
+        } else {
+            const overlay = document.createElement("div");
+            overlay.style.cssText = "position: fixed; inset: 0; z-index: var(--layer-modal, 50); background: var(--background-modifier-cover, rgba(0,0,0,0.5)); display: flex; align-items: center; justify-content: center; padding: 20px;";
+            const box = document.createElement("div");
+            box.style.cssText = "width: min(760px, 94vw); max-height: 88vh; overflow-y: auto; background: var(--background-primary); padding: 16px 18px; border-radius: 10px; border: 1px solid var(--background-modifier-border);";
+            overlay.appendChild(box);
+            closeContainer = () => { if (overlay.parentNode) overlay.parentNode.removeChild(overlay); };
+            overlay.addEventListener("click", (e) => {
+                if (e.target === overlay && !resolved) {
+                    resolved = true;
+                    closeContainer();
+                    resolve(null);
+                }
             });
-            closeModal({ ...col, file: createdFile, state });
-        });
-
-        footer.appendChild(cancelBtn);
-        footer.appendChild(createBtn);
-        modal.appendChild(footer);
-
-        document.body.appendChild(overlay);
-        refreshLiveCount();
+            document.body.appendChild(overlay);
+            buildModalContent(box);
+        }
     });
 }
 
@@ -1289,7 +1489,8 @@ function findDifficultExercises(tp, options = {}) {
                 difficultTaskTag: options.difficultTaskTag || "schwer",
                 tagFilters: options.tagFilters || [],
                 linkFilters: options.linkFilters || [],
-                filterLinksOnSubtaskLevel: Boolean(options.filterLinksOnSubtaskLevel)
+                filterLinksOnSubtaskLevel: Boolean(options.filterLinksOnSubtaskLevel),
+                onlyFrontmatterTags: Boolean(options.onlyFrontmatterTags)
             });
 
             if (options.createNote && col.matchedNotes.length > 0) {
@@ -1303,7 +1504,8 @@ function findDifficultExercises(tp, options = {}) {
                         difficultTaskTag: options.difficultTaskTag || "schwer",
                         linkFilters: options.linkFilters || [],
                         tagFilters: options.tagFilters || [],
-                        filterLinksOnSubtaskLevel: Boolean(options.filterLinksOnSubtaskLevel)
+                        filterLinksOnSubtaskLevel: Boolean(options.filterLinksOnSubtaskLevel),
+                        onlyFrontmatterTags: Boolean(options.onlyFrontmatterTags)
                     })
                 });
                 return { ...col, file };
@@ -1324,6 +1526,10 @@ function findDifficultExercises(tp, options = {}) {
 
 module.exports = findDifficultExercises;
 module.exports.normalizeTagName = normalizeTagName;
+module.exports.isValidObsidianTag = isValidObsidianTag;
+module.exports.parsePendingChipTokens = parsePendingChipTokens;
+module.exports.mergeCommittedAndPendingFilters = mergeCommittedAndPendingFilters;
+module.exports.extractNoteTags = extractNoteTags;
 module.exports.extractMarkedSubtasks = extractMarkedSubtasks;
 module.exports.buildExerciseVaultIndex = buildExerciseVaultIndex;
 module.exports.collectFilteredDifficultExercises = collectFilteredDifficultExercises;
