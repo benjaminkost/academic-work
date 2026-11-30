@@ -67,7 +67,7 @@ const lock = JSON.parse(fs.readFileSync(path.join(__dirname, "package-lock.json"
 const versions = JSON.parse(fs.readFileSync(path.join(__dirname, "versions.json"), "utf8"));
 assert.strictEqual(manifest.id, "academic-work");
 assert.strictEqual(manifest.name, "Academic Work");
-assert.strictEqual(manifest.version, "1.3.0");
+assert.strictEqual(manifest.version, "1.3.1");
 assert.strictEqual(pkg.version, manifest.version);
 assert.strictEqual(lock.version, manifest.version);
 assert.strictEqual(manifest.isDesktopOnly, false);
@@ -215,6 +215,24 @@ Text
     suggest.selectSuggestion("Templates/Courses");
     assert.strictEqual(fakeInput.value, "Templates/Courses");
     assert.strictEqual(chosenFolder, "Templates/Courses");
+
+    // 3b. TemplateInputSuggest filters and selects templates
+    let chosenTpl = null;
+    const fakeTplInput = { value: "", trigger() {} };
+    const tplSuggest = new AcademicWorkPlugin.TemplateInputSuggest(
+        folderMockApp,
+        fakeTplInput,
+        [
+            { label: "-- Ohne Template (leere Notiz) --", path: "__NONE__" },
+            { label: "Definition", path: "Templates/Definition.md" },
+            { label: "Aufgaben-Blatt", path: "Templates/Aufgaben-Blatt.md" }
+        ],
+        (p) => { chosenTpl = p; }
+    );
+    assert.strictEqual(tplSuggest.getSuggestions("aufg").length, 1);
+    tplSuggest.selectSuggestion({ label: "Aufgaben-Blatt", path: "Templates/Aufgaben-Blatt.md" });
+    assert.strictEqual(fakeTplInput.value, "Aufgaben-Blatt");
+    assert.strictEqual(chosenTpl, "Templates/Aufgaben-Blatt.md");
 
     // 4. Quick Blank Note Creation (bulk-create-blank-notes)
     const createdFilesMap = new Map();

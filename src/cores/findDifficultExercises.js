@@ -814,7 +814,7 @@ function openDifficultExercisesModal(app, tp, initialIndex, initialState = {}) {
 
         const overlay = document.createElement("div");
         overlay.style.cssText = `
-            position: fixed; inset: 0; z-index: 9999;
+            position: fixed; inset: 0; z-index: var(--layer-modal, 50);
             background: var(--background-modifier-cover, rgba(0, 0, 0, 0.5));
             display: flex; align-items: center; justify-content: center;
             padding: 20px; font-family: var(--font-interface, -apple-system, BlinkMacSystemFont, sans-serif);
@@ -1115,20 +1115,64 @@ function openDifficultExercisesModal(app, tp, initialIndex, initialState = {}) {
         const noteGrid = document.createElement("div");
         noteGrid.style.cssText = "display: grid; grid-template-columns: 1fr 1fr; gap: 8px;";
 
-        const tplSel = document.createElement("select");
-        tplSel.style.cssText = `${inputStyle} width: 100%;`;
-        const noTpl = document.createElement("option");
-        noTpl.value = "";
-        noTpl.textContent = "-- Standard-Frontmatter (kein Template) --";
-        tplSel.appendChild(noTpl);
+        const tplItems = [
+            { path: "", label: "-- Standard-Frontmatter (kein Template) --" },
+            ...templates
+        ];
+        const initialTplItem = templates.find(t => t.path === state.templatePath);
+        const tplInp = document.createElement("input");
+        tplInp.type = "text";
+        tplInp.placeholder = "Template suchen... (leer = Standard)";
+        tplInp.value = initialTplItem ? initialTplItem.label : "";
+        tplInp.setAttribute("list", "academic-work-ex-tpl-dl");
+        tplInp.style.cssText = `${inputStyle} width: 100%;`;
+
+        const tplDl = document.createElement("datalist");
+        tplDl.id = "academic-work-ex-tpl-dl";
         for (const t of templates) {
             const o = document.createElement("option");
-            o.value = t.path;
-            o.textContent = t.label;
-            if (t.path === state.templatePath) o.selected = true;
-            tplSel.appendChild(o);
+            o.value = t.label;
+            tplDl.appendChild(o);
         }
-        tplSel.addEventListener("change", () => { state.templatePath = tplSel.value; });
+
+        const resolveTplInput = (val) => {
+            const clean = String(val || "").trim();
+            if (!clean) {
+                state.templatePath = "";
+                return;
+            }
+            const low = clean.toLowerCase();
+            const match = templates.find(t =>
+                t.label.toLowerCase() === low ||
+                t.path.toLowerCase() === low
+            );
+            state.templatePath = match ? match.path : "";
+        };
+        tplInp.addEventListener("input", () => resolveTplInput(tplInp.value));
+
+        const AbstractSuggestCls = tp?.obsidian?.AbstractInputSuggest;
+        if (typeof AbstractSuggestCls === "function") {
+            try {
+                class ExerciseTemplateSuggest extends AbstractSuggestCls {
+                    getSuggestions(query) {
+                        const q = String(query || "").trim().toLowerCase();
+                        return tplItems
+                            .filter(it => !q || it.label.toLowerCase().includes(q) || it.path.toLowerCase().includes(q))
+                            .slice(0, 60);
+                    }
+                    renderSuggestion(item, el) {
+                        if (el && typeof el.setText === "function") el.setText(item.label);
+                        else if (el) el.textContent = item.label;
+                    }
+                    selectSuggestion(item) {
+                        state.templatePath = item.path || "";
+                        tplInp.value = item.path ? item.label : "";
+                        if (typeof this.close === "function") this.close();
+                    }
+                }
+                new ExerciseTemplateSuggest(app, tplInp);
+            } catch (_) {}
+        }
 
         const titleInp = document.createElement("input");
         titleInp.type = "text";
@@ -1154,10 +1198,11 @@ function openDifficultExercisesModal(app, tp, initialIndex, initialState = {}) {
             folderDl.appendChild(o);
         }
 
-        noteGrid.appendChild(tplSel);
+        noteGrid.appendChild(tplInp);
         noteGrid.appendChild(titleInp);
         noteGrid.appendChild(folderInp);
         noteCard.appendChild(noteGrid);
+        noteCard.appendChild(tplDl);
         noteCard.appendChild(folderDl);
 
         const tsLabel = document.createElement("label");

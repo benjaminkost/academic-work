@@ -495,6 +495,55 @@ function attachFolderSuggest(app, inputEl, onSelectFolder) {
     }
 }
 
+class TemplateInputSuggest extends BaseInputSuggest {
+    constructor(app, inputEl, templateItems, onSelectTemplate) {
+        super(app, inputEl);
+        this.app = app;
+        this.inputEl = inputEl;
+        this.templateItems = Array.isArray(templateItems) ? templateItems : [];
+        this.onSelectTemplate = onSelectTemplate;
+    }
+
+    getSuggestions(query) {
+        const q = String(query || "").trim().toLowerCase();
+        return this.templateItems
+            .filter(item => !q || item.label.toLowerCase().includes(q) || String(item.path || "").toLowerCase().includes(q))
+            .slice(0, 60);
+    }
+
+    renderSuggestion(item, el) {
+        if (el && typeof el.setText === "function") {
+            el.setText(item.label);
+        } else if (el) {
+            el.textContent = item.label;
+        }
+    }
+
+    selectSuggestion(item) {
+        if (this.inputEl) {
+            this.inputEl.value = item.path && item.path !== "__NONE__" ? item.label : "";
+            if (typeof this.inputEl.trigger === "function") {
+                this.inputEl.trigger("input");
+            }
+        }
+        if (typeof this.onSelectTemplate === "function") {
+            this.onSelectTemplate(item.path);
+        }
+        if (typeof this.close === "function") {
+            this.close();
+        }
+    }
+}
+
+function attachTemplateSuggest(app, inputEl, templateItems, onSelectTemplate) {
+    if (!inputEl || typeof AbstractInputSuggest !== "function") return null;
+    try {
+        return new TemplateInputSuggest(app, inputEl, templateItems, onSelectTemplate);
+    } catch (_) {
+        return null;
+    }
+}
+
 // ============================================================================
 // 4. QUICK BLANK NOTE CREATION MODAL (REPLACES bulk-note-creation)
 // ============================================================================
@@ -638,21 +687,35 @@ class AcademicBatchCreateModal extends Modal {
         const metaBox = contentEl.createEl("div", { cls: "academic-work-modal-section" });
         const grid = metaBox.createEl("div", { cls: "academic-work-modal-grid-2" });
 
-        // Template Select
+        // Template Suggestor
         const tplCol = grid.createEl("div");
         const tplLbl = tplCol.createEl("label", { text: "Template:" });
         tplLbl.style.cssText = "font-size: 0.84em; font-weight: 600; display: block; margin-bottom: 4px;";
-        const tplSel = tplCol.createEl("select", { cls: "academic-work-select" });
-        const blankOpt = tplSel.createEl("option", { text: "-- Ohne Template (leere Notiz) --", value: "__NONE__" });
-        if (selectedTemplatePath === "__NONE__") blankOpt.selected = true;
-        for (const t of templates) {
-            const label = templateFolder && t.path.startsWith(templateFolder + "/")
-                ? t.path.slice(templateFolder.length + 1).replace(/\.md$/i, "")
-                : t.path.replace(/\.md$/i, "");
-            const opt = tplSel.createEl("option", { text: label, value: t.path });
-            if (t.path === selectedTemplatePath) opt.selected = true;
-        }
-        tplSel.addEventListener("change", () => { selectedTemplatePath = tplSel.value; });
+        const tplItems = [
+            { label: "-- Ohne Template (leere Notiz) --", path: "__NONE__" },
+            ...templates.map(t => ({
+                label: templateFolder && t.path.startsWith(templateFolder + "/")
+                    ? t.path.slice(templateFolder.length + 1).replace(/\.md$/i, "")
+                    : t.path.replace(/\.md$/i, ""),
+                path: t.path
+            }))
+        ];
+        const initialTpl = tplItems.find(it => it.path === selectedTemplatePath);
+        const tplInp = tplCol.createEl("input", { type: "text", cls: "academic-work-input" });
+        tplInp.placeholder = "Template suchen... (leer = leere Notiz)";
+        tplInp.value = initialTpl && initialTpl.path !== "__NONE__" ? initialTpl.label : "";
+        tplInp.addEventListener("input", () => {
+            const q = tplInp.value.trim().toLowerCase();
+            if (!q) {
+                selectedTemplatePath = "__NONE__";
+                return;
+            }
+            const found = tplItems.find(it => it.label.toLowerCase() === q || it.path.toLowerCase() === q);
+            if (found) selectedTemplatePath = found.path;
+        });
+        attachTemplateSuggest(this.app, tplInp, tplItems, (pathVal) => {
+            selectedTemplatePath = pathVal || "__NONE__";
+        });
 
         // Target Folder
         const folderCol = grid.createEl("div");
@@ -1192,6 +1255,7 @@ module.exports.AcademicBatchCreateModal = AcademicBatchCreateModal;
 module.exports.AcademicQuickBlankNotesModal = AcademicQuickBlankNotesModal;
 module.exports.AcademicWorkSettingTab = AcademicWorkSettingTab;
 module.exports.FolderInputSuggest = FolderInputSuggest;
+module.exports.TemplateInputSuggest = TemplateInputSuggest;
 module.exports.createNativeTpAdapter = createNativeTpAdapter;
 module.exports.createBlankNotesBatch = createBlankNotesBatch;
 module.exports.VIEW_TYPE_QUESTIONS = VIEW_TYPE_QUESTIONS;
