@@ -41,6 +41,7 @@
 | **Referenzierende oder getaggte Notizen in Ordner verschieben** | Moves notes referencing a target note or frontmatter tag into a folder. |
 | **Themen-Zusammenfassung & Gliederung als PDF erstellen** | Compiles a hierarchical topic summary + clickable TOC and triggers PDF export. |
 | **'up'-Verlinkung in Kind-Notizen ersetzen** | Reassigns `up` frontmatter links across selected child notes via checkbox modal. |
+| **Schwere Teilaufgaben (#aufgaben / #schwer) filtern & als Note generieren** | Scans notes carrying the configured exercise tag (default `#aufgaben`) for sub-tasks/headings marked with the configured difficulty tag (default `#schwer`), filtered by referenced links (frontmatter + body, optionally sub-task-level) and tags, and generates a checkable review note. |
 
 ---
 

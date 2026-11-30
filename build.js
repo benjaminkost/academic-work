@@ -21,7 +21,8 @@ const coreFiles = [
     "createNumberedNotesWithTemplate.js",
     "moveNotesContainingMetadata.js",
     "createPdfFromTopics.js",
-    "replaceUpLink.js"
+    "replaceUpLink.js",
+    "findDifficultExercises.js"
 ];
 
 const modulesMap = {};

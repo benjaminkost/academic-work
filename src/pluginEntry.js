@@ -20,6 +20,7 @@ const createNumberedNotesMod = require("./cores/createNumberedNotesWithTemplate.
 const moveNotesContainingMetadataMod = require("./cores/moveNotesContainingMetadata.js");
 const createPdfFromTopicsMod = require("./cores/createPdfFromTopics.js");
 const replaceUpLinkMod = require("./cores/replaceUpLink.js");
+const findDifficultExercisesMod = require("./cores/findDifficultExercises.js");
 
 const VIEW_TYPE_QUESTIONS = "academic-work-questions-view";
 
@@ -29,6 +30,8 @@ const DEFAULT_SETTINGS = {
     upPropertyName: "up",
     sourcesHeadings: "Quellen, Sources",
     stopHeadings: "Übungsaufgaben, Quellen, Referenz, Unterthemen",
+    exerciseNoteTag: "aufgaben",
+    difficultTaskTag: "schwer",
     defaultUseTimestamp: true,
     defaultConvertPdfLinksToFootnotes: true,
     showRibbonIcon: true
@@ -360,7 +363,15 @@ function createNativeTpAdapter(app, plugin) {
             findQuestionCallouts: (tpCtx, opts) => findQuestionCalloutsMod(tpCtx || tp, opts),
             moveNotesContainingMetadata: (tpCtx, opts) => moveNotesContainingMetadataMod(tpCtx || tp, opts),
             createPdfFromTopics: (tpCtx, opts) => createPdfFromTopicsMod(tpCtx || tp, opts),
-            replaceUpLink: (tpCtx, opts) => replaceUpLinkMod(tpCtx || tp, opts)
+            replaceUpLink: (tpCtx, opts) => replaceUpLinkMod(tpCtx || tp, opts),
+            findDifficultExercises: (tpCtx, opts) => findDifficultExercisesMod(tpCtx || tp, {
+                exerciseNoteTag: plugin.settings.exerciseNoteTag,
+                difficultTaskTag: plugin.settings.difficultTaskTag,
+                templateFolder: resolveEffectiveTemplateFolder(app, plugin.settings.templateFolder),
+                targetFolder: plugin.settings.defaultTargetFolder,
+                useTimestamp: plugin.settings.defaultUseTimestamp,
+                ...opts
+            })
         }
     };
 
@@ -937,6 +948,28 @@ class AcademicWorkSettingTab extends PluginSettingTab {
                     this.plugin.settings.stopHeadings = value;
                     await this.plugin.saveSettings();
                 }));
+
+        new Setting(containerEl)
+            .setName("Aufgaben-Notiz-Tag")
+            .setDesc("Standard-Tag, mit dem Aufgaben-Notizen für die Auswertung schwerer Teilaufgaben identifiziert werden (Standard: aufgaben).")
+            .addText(text => text
+                .setPlaceholder("aufgaben")
+                .setValue(this.plugin.settings.exerciseNoteTag)
+                .onChange(async (value) => {
+                    this.plugin.settings.exerciseNoteTag = value.trim().replace(/^#+/, "") || "aufgaben";
+                    await this.plugin.saveSettings();
+                }));
+
+        new Setting(containerEl)
+            .setName("Markierungs-Tag für schwere Teilaufgaben")
+            .setDesc("Standard-Tag innerhalb von Aufgaben-Notizen, nach dem gefiltert wird (Standard: schwer).")
+            .addText(text => text
+                .setPlaceholder("schwer")
+                .setValue(this.plugin.settings.difficultTaskTag)
+                .onChange(async (value) => {
+                    this.plugin.settings.difficultTaskTag = value.trim().replace(/^#+/, "") || "schwer";
+                    await this.plugin.saveSettings();
+                }));
     }
 }
 
@@ -1076,6 +1109,22 @@ class AcademicWorkPlugin extends Plugin {
             }
         });
 
+        // 12. Find Difficult Exercises across #aufgaben notes & generate summary note
+        this.addCommand({
+            id: "find-difficult-exercises",
+            name: "Schwere Teilaufgaben (#aufgaben / #schwer) filtern & als Note generieren",
+            callback: async () => {
+                const tp = createNativeTpAdapter(this.app, this);
+                await findDifficultExercisesMod(tp, {
+                    exerciseNoteTag: this.settings.exerciseNoteTag,
+                    difficultTaskTag: this.settings.difficultTaskTag,
+                    templateFolder: this.getEffectiveTemplateFolder(),
+                    targetFolder: this.settings.defaultTargetFolder,
+                    useTimestamp: this.settings.defaultUseTimestamp
+                });
+            }
+        });
+
         // Settings tab
         this.addSettingTab(new AcademicWorkSettingTab(this.app, this));
     }
@@ -1154,5 +1203,6 @@ module.exports.cores = {
     createNumberedNotesWithTemplate: createNumberedNotesMod,
     moveNotesContainingMetadata: moveNotesContainingMetadataMod,
     createPdfFromTopics: createPdfFromTopicsMod,
-    replaceUpLink: replaceUpLinkMod
+    replaceUpLink: replaceUpLinkMod,
+    findDifficultExercises: findDifficultExercisesMod
 };

@@ -1,6 +1,6 @@
 {
   "name": "academic-work",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "Academic note workflows for Obsidian: universal callout finder & sidebar, atomic note splitter, overarching note splitter, batch & blank note creators, metadata folder organizer, topic PDF compiler, up-link refactoring, and source footnotes.",
   "main": "main.js",
   "scripts": {

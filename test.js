@@ -67,7 +67,7 @@ const lock = JSON.parse(fs.readFileSync(path.join(__dirname, "package-lock.json"
 const versions = JSON.parse(fs.readFileSync(path.join(__dirname, "versions.json"), "utf8"));
 assert.strictEqual(manifest.id, "academic-work");
 assert.strictEqual(manifest.name, "Academic Work");
-assert.strictEqual(manifest.version, "1.2.0");
+assert.strictEqual(manifest.version, "1.3.0");
 assert.strictEqual(pkg.version, manifest.version);
 assert.strictEqual(lock.version, manifest.version);
 assert.strictEqual(manifest.isDesktopOnly, false);
@@ -104,7 +104,7 @@ assert.strictEqual(typeof AcademicWorkPlugin, "function");
     const plugin = new AcademicWorkPlugin(mockApp, manifest);
     await plugin.onload();
 
-    // Verify all 11 commands are registered
+    // Verify all 12 commands are registered
     const cmdIds = plugin._commands.map(c => c.id);
     assert.deepStrictEqual(cmdIds, [
         "find-question-callouts",
@@ -117,7 +117,8 @@ assert.strictEqual(typeof AcademicWorkPlugin, "function");
         "bulk-create-blank-notes",
         "move-notes-containing-metadata",
         "create-pdf-from-topics",
-        "replace-up-link"
+        "replace-up-link",
+        "find-difficult-exercises"
     ]);
 
     // Verify sidebar ItemView & Settings tab registered
@@ -301,6 +302,110 @@ Text
     // 8. Numbered titles
     const titles = cores.createNumberedNotesWithTemplate.generateNumberedTitles("Aufgabe {0n}", 1, 3);
     assert.deepStrictEqual(titles, ["Aufgabe 01", "Aufgabe 02", "Aufgabe 03"]);
+
+    // 9. Difficult Exercises Finder (#aufgaben / #schwer)
+    const exNote1 = {
+        path: "Uebung 4.md",
+        basename: "Uebung 4",
+        content: [
+            "---",
+            "tags:",
+            "  - aufgaben",
+            "  - analysis3",
+            "up:",
+            "  - \"[[Kurs Analysis]]\"",
+            "---",
+            "# Referenz",
+            "### H 4.2",
+            "c) #schwer #ausgelassen",
+            "- [[202610261709 - Periodisches Faltungsprodukt|Periodisches Faltungsprodukt]]",
+            "### H 4.3 #schwer",
+            "- [[Sinus]]"
+        ].join("\n")
+    };
+    const exNote2 = {
+        path: "Altklausur 2023.md",
+        basename: "Altklausur 2023",
+        content: [
+            "---",
+            "tags:",
+            "  - aufgaben",
+            "  - physik",
+            "  - schwer",
+            "up:",
+            "  - \"[[Kurs Physik]]\"",
+            "---",
+            "Gesamte Klausur war schwer."
+        ].join("\n")
+    };
+    const exCreatedFiles = new Map();
+    const exMockApp = {
+        vault: {
+            getMarkdownFiles: () => [exNote1, exNote2],
+            cachedRead: async (f) => f.content,
+            read: async (f) => f.content,
+            getAbstractFileByPath: (p) => exCreatedFiles.get(p) || null,
+            create: async (p, content) => {
+                const f = { path: p, content };
+                exCreatedFiles.set(p, f);
+                return f;
+            }
+        },
+        metadataCache: { getFileCache: () => ({}) },
+        workspace: { getLeaf: () => ({ openFile: async () => {} }) }
+    };
+
+    const exIndex = await cores.findDifficultExercises.buildExerciseVaultIndex(exMockApp, { exerciseNoteTag: "aufgaben" });
+    assert.strictEqual(exIndex.notes.length, 2);
+
+    // Unfiltered: finds 3 marked items across 2 notes (H 4.2 – c), H 4.3, (Gesamte Notiz))
+    const exAll = cores.findDifficultExercises.collectFilteredDifficultExercises(exIndex, { difficultTaskTag: "schwer" });
+    assert.strictEqual(exAll.matchedNotesCount, 2);
+    assert.strictEqual(exAll.totalSubtasksCount, 3);
+
+    // Note-level link filter: [[Periodisches Faltungsprodukt]] matches Uebung 4 (both sub-tasks)
+    const exByLinkNoteLevel = cores.findDifficultExercises.collectFilteredDifficultExercises(exIndex, {
+        difficultTaskTag: "schwer",
+        linkFilters: [{ value: "Periodisches Faltungsprodukt", negated: false }],
+        filterLinksOnSubtaskLevel: false
+    });
+    assert.strictEqual(exByLinkNoteLevel.matchedNotesCount, 1);
+    assert.strictEqual(exByLinkNoteLevel.totalSubtasksCount, 2);
+
+    // Sub-task-level link filter: [[Periodisches Faltungsprodukt]] matches ONLY H 4.2 – c)
+    const exByLinkSubtaskLevel = cores.findDifficultExercises.collectFilteredDifficultExercises(exIndex, {
+        difficultTaskTag: "schwer",
+        linkFilters: [{ value: "Periodisches Faltungsprodukt", negated: false }],
+        filterLinksOnSubtaskLevel: true
+    });
+    assert.strictEqual(exByLinkSubtaskLevel.matchedNotesCount, 1);
+    assert.strictEqual(exByLinkSubtaskLevel.totalSubtasksCount, 1);
+    assert.strictEqual(exByLinkSubtaskLevel.matchedNotes[0].subtasks[0].label, "H 4.2 – c)");
+
+    // Frontmatter link filter: [[Kurs Physik]] matches Altklausur 2023 -> (Gesamte Notiz)
+    const exByFmLink = cores.findDifficultExercises.collectFilteredDifficultExercises(exIndex, {
+        difficultTaskTag: "schwer",
+        linkFilters: [{ value: "Kurs Physik", negated: false }]
+    });
+    assert.strictEqual(exByFmLink.matchedNotesCount, 1);
+    assert.strictEqual(exByFmLink.matchedNotes[0].subtasks[0].label, "(Gesamte Notiz)");
+
+    // Markdown output format verification
+    const exMd = cores.findDifficultExercises.formatDifficultExercisesMarkdown(exAll.matchedNotes, {
+        filterSummary: "#aufgaben · #schwer"
+    });
+    assert(exMd.includes("## [[Uebung 4]]"));
+    assert(exMd.includes("- [ ] [[Uebung 4#H 4.2|H 4.2 – c)]]"));
+    assert(exMd.includes("- [ ] [[Uebung 4|H 4.3]]"));
+    assert(exMd.includes("## [[Altklausur 2023]]"));
+    assert(exMd.includes("- [ ] [[Altklausur 2023|(Gesamte Notiz)]]"));
+
+    // End-to-end note creation
+    const exRun = await cores.findDifficultExercises(
+        { app: exMockApp },
+        { skipPrompt: true, createNote: true, noteTitle: "Klausur-Wiederholung", useTimestamp: false }
+    );
+    assert(exRun.file && exCreatedFiles.has("Klausur-Wiederholung.md"));
 
     plugin.onunload();
     console.log("ACADEMIC_WORK_PLUGIN_TESTS_PASSED", {
