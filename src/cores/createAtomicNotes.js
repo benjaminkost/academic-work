@@ -343,6 +343,15 @@ function isNonNoteHeading(title, stopHeadings = []) {
     return false;
 }
 
+function isFenceToggleLine(line) {
+    const m = line.match(/^\s*(?:>\s*)*(```|~~~)/);
+    if (!m) return false;
+    const fence = m[1];
+    const idx = line.indexOf(fence);
+    const rest = line.slice(idx + fence.length);
+    return !rest.includes(fence);
+}
+
 /**
  * Finds the character offset in text where the first stop section
  * (# Übungsaufgaben or # Quellen) begins outside code blocks.
@@ -360,7 +369,7 @@ function findStopSectionIndex(text) {
 
     for (let i = 0; i < lines.length; i++) {
         const line = lines[i];
-        if (/^\s*(```|~~~)/.test(line)) {
+        if (isFenceToggleLine(line)) {
             inFence = !inFence;
             charOffset += line.length + 1;
             continue;
@@ -544,8 +553,100 @@ function extractFootnoteDefinitions(text) {
     return definitions;
 }
 
+function isInsideInlineCode(line, offset) {
+    const before = line.slice(0, offset);
+    const count = (before.match(/`/g) || []).length;
+    return count % 2 === 1;
+}
+
 /**
- * Finds all footnote references (e.g. [^1], [^source]) within text, ignoring definitions ([^1]:).
+ * Processes a single line while tracking fenced code blocks (including inside callouts),
+ * inline backtick code spans, and single-line or multi-line display math ($$ ... $$),
+ * including closing $$ at the end of a line such as `\end{cases}$$`.
+ */
+function processLineOutsideCodeAndDisplayMath(line, state, transformOutside) {
+    if (!state.inMath && isFenceToggleLine(line)) {
+        state.inFence = !state.inFence;
+        return line;
+    }
+    if (state.inFence) {
+        return line;
+    }
+    const singleFenceMatch = !state.inMath ? line.match(/^\s*(?:>\s*)*(```|~~~)/) : null;
+    if (singleFenceMatch) {
+        return line;
+    }
+
+    let out = "";
+    let pos = 0;
+    const len = line.length;
+
+    while (pos < len) {
+        if (state.inMath) {
+            const closeIdx = line.indexOf("$$", pos);
+            if (closeIdx === -1) {
+                out += line.slice(pos);
+                pos = len;
+            } else {
+                out += line.slice(pos, closeIdx + 2);
+                pos = closeIdx + 2;
+                state.inMath = false;
+            }
+        } else {
+            let segStart = pos;
+            let k = pos;
+            let enteredMath = false;
+
+            while (k < len) {
+                if (line[k] === "\\") {
+                    k += 2;
+                    continue;
+                }
+                if (line[k] === "`") {
+                    let ticks = 1;
+                    while (k + ticks < len && line[k + ticks] === "`") ticks++;
+                    const tickSeq = "`".repeat(ticks);
+                    const endTick = line.indexOf(tickSeq, k + ticks);
+                    if (endTick !== -1) {
+                        if (k > segStart) {
+                            out += transformOutside(line.slice(segStart, k));
+                        }
+                        out += line.slice(k, endTick + ticks);
+                        k = endTick + ticks;
+                        segStart = k;
+                        continue;
+                    }
+                    k += ticks;
+                    continue;
+                }
+                if (line[k] === "$" && line[k + 1] === "$") {
+                    if (k > segStart) {
+                        out += transformOutside(line.slice(segStart, k));
+                    }
+                    out += "$$";
+                    pos = k + 2;
+                    state.inMath = true;
+                    enteredMath = true;
+                    break;
+                }
+                k++;
+            }
+
+            if (!enteredMath) {
+                if (segStart < len) {
+                    out += transformOutside(line.slice(segStart));
+                }
+                pos = len;
+            }
+        }
+    }
+
+    return out;
+}
+
+/**
+ * Finds all footnote references (e.g. [^1], [^source]) within text, ignoring definitions ([^1]:),
+ * code blocks, inline code, and display math blocks.
  *
  * @param {string} text - Text to search for footnote references.
  * @returns {string[]} List of unique footnote IDs referenced.
@@ -553,8 +654,14 @@ function extractFootnoteDefinitions(text) {
 function findFootnoteReferences(text) {
     if (!text) return [];
     const refs = new Set();
-    for (const m of text.matchAll(/\[\^([a-zA-Z0-9_-]+)\](?!\s*:)/g)) {
-        refs.add(m[1]);
+    const state = { inFence: false, inMath: false };
+    for (const line of text.split(/\r?\n/)) {
+        processLineOutsideCodeAndDisplayMath(line, state, (seg) => {
+            for (const m of seg.matchAll(/\[\^([a-zA-Z0-9_-]+)\](?!\s*:)/g)) {
+                refs.add(m[1]);
+            }
+            return seg;
+        });
     }
     return Array.from(refs);
 }
@@ -592,12 +699,6 @@ function getFootnoteDefinitionsForNote(note, sourceFootnoteDefs, currentText) {
     return neededDefs.join("\n");
 }
 
-function isInsideInlineCode(line, offset) {
-    const before = line.slice(0, offset);
-    const count = (before.match(/`/g) || []).length;
-    return count % 2 === 1;
-}
-
 /**
  * Renumbers footnotes in a text sequentially starting at 1.
  * Supports references ([^id]) and definitions ([^id]:).
@@ -615,31 +716,18 @@ function renumberFootnotesInText(text, headerText = "") {
 
     function scan(str) {
         if (!str) return;
-        let inFence = false;
-        let inMath = false;
-        const lines = str.split(/\r?\n/);
-        for (const line of lines) {
-            if (/^\s*(```|~~~)/.test(line)) {
-                inFence = !inFence;
-                continue;
-            }
-            if (inFence) continue;
-            if (/^\s*\$\$/.test(line)) {
-                inMath = !inMath;
-                continue;
-            }
-            if (inMath) continue;
-
-            for (const match of line.matchAll(/\[\^([a-zA-Z0-9_-]+)\](?!\s*:)/g)) {
-                const offset = match.index;
-                if (!isInsideInlineCode(line, offset)) {
+        const state = { inFence: false, inMath: false };
+        for (const line of str.split(/\r?\n/)) {
+            processLineOutsideCodeAndDisplayMath(line, state, (seg) => {
+                for (const match of seg.matchAll(/\[\^([a-zA-Z0-9_-]+)\](?!\s*:)/g)) {
                     const id = match[1];
                     if (!seen.has(id)) {
                         seen.add(id);
                         ids.push(id);
                     }
                 }
-            }
+                return seg;
+            });
         }
     }
 
@@ -654,28 +742,12 @@ function renumberFootnotesInText(text, headerText = "") {
         idMap.set(id, String(counter++));
     }
 
-    let inFence = false;
-    let inMath = false;
+    const replaceState = { inFence: false, inMath: false };
     const lines = text.split(/\r?\n/).map(line => {
-        if (/^\s*(```|~~~)/.test(line)) {
-            inFence = !inFence;
-            return line;
-        }
-        if (inFence) return line;
-        if (/^\s*\$\$/.test(line)) {
-            inMath = !inMath;
-            return line;
-        }
-        if (inMath) return line;
-
-        return line.replace(/\[\^([a-zA-Z0-9_-]+)\]/g, (match, id, offset) => {
-            if (isInsideInlineCode(line, offset)) {
-                return match;
-            }
-            if (idMap.has(id)) {
-                return `[^${idMap.get(id)}]`;
-            }
-            return match;
+        return processLineOutsideCodeAndDisplayMath(line, replaceState, (seg) => {
+            return seg.replace(/\[\^([a-zA-Z0-9_-]+)\]/g, (match, id) => {
+                return idMap.has(id) ? `[^${idMap.get(id)}]` : match;
+            });
         });
     });
 
@@ -696,11 +768,11 @@ function replaceHeadingReferencesInText(text, headingMap) {
 
     let inFence = false;
     const lines = text.split(/\r?\n/).map(line => {
-        if (/^\s*(```|~~~)/.test(line)) {
+        if (isFenceToggleLine(line)) {
             inFence = !inFence;
             return line;
         }
-        if (inFence) return line;
+        if (inFence || /^\s*(?:>\s*)*(```|~~~)/.test(line)) return line;
 
         return line.replace(/(?<!\!)\[\[([^\]\r\n]+)\]\]/g, (match, inner, offset) => {
             if (isInsideInlineCode(line, offset)) {
@@ -771,9 +843,9 @@ async function chooseContentHeading(tp, options, templateStart, templateEnd) {
     let inFence = false;
     for (const line of templateEnd.split("\n")) {
         const lineEnd = offset + line.length + 1; // incl. line break
-        if (/^\s*(```|~~~)/.test(line)) {
+        if (isFenceToggleLine(line)) {
             inFence = !inFence;
-        } else if (!inFence) {
+        } else if (!inFence && !/^\s*(?:>\s*)*(```|~~~)/.test(line)) {
             const m = line.match(/^\s*(#+)\s+(.*)$/);
             if (m) headings.push({ label: `${m[1]} ${m[2].trim()}`, title: m[2].trim(), end: lineEnd });
         }
@@ -792,14 +864,14 @@ async function chooseContentHeading(tp, options, templateStart, templateEnd) {
     if (options.contentHeading) {
         chosen = selectable.find(h => h.title === options.contentHeading) || null;
     } else if (tp && tp.system) {
-        const labels = ["(Direkt nach den Metadaten)", "❌ Vorgang abbrechen", ...selectable.map(h => h.label)];
-        const values = [null, "CANCEL", ...selectable];
+        const labels = ["(Direkt nach den Metadaten)", "Vorgang abbrechen", ...selectable.map(h => h.label)];
+        const values = ["AFTER_METADATA", "CANCEL", ...selectable];
         chosen = await tp.system.suggester(labels, values, false, "Unter welcher Überschrift soll der Text eingefügt werden?");
-        if (chosen === "CANCEL" || chosen === undefined) {
+        if (chosen === "CANCEL" || chosen === undefined || chosen === null) {
             return { cancelled: true };
         }
     }
-    if (!chosen) {
+    if (!chosen || chosen === "AFTER_METADATA") {
         return { templateStart, templateEnd };
     }
 
@@ -871,14 +943,21 @@ async function resolveTemplate(app, tp, options) {
         }
 
         if (templateFiles.length > 0) {
-            const displayNames = templateFiles.map(f =>
-                f.path.replace(/\.md$/, "").replace(/^Templates\/(Template Notes\/)?/, "")
-            );
-            const choices = ["Vorgang abbrechen", "(Kein Template / Standard)", ...displayNames];
-            const values = ["CANCEL", "DEFAULT", ...templateFiles];
+            const folderPrefix = templateFolder ? templateFolder + "/" : "";
+            const displayNames = templateFiles.map(f => {
+                let rel = f.path.replace(/\.md$/i, "");
+                if (folderPrefix && rel.startsWith(folderPrefix)) {
+                    rel = rel.slice(folderPrefix.length);
+                } else {
+                    rel = rel.replace(/^Templates\/(Template Notes\/)?/, "");
+                }
+                return rel;
+            });
+            const choices = ["(Kein Template / Standard)", "Vorgang abbrechen", ...displayNames];
+            const values = ["DEFAULT", "CANCEL", ...templateFiles];
             const promptTitle = options.promptTitle || "Welches Template möchtest du nutzen?";
             const chosen = await tp.system.suggester(choices, values, false, promptTitle);
-            if (chosen === "CANCEL" || chosen === undefined) {
+            if (chosen === "CANCEL" || chosen === undefined || chosen === null) {
                 return { cancelled: true };
             }
             if (chosen === "DEFAULT") {
@@ -982,11 +1061,11 @@ function renormalizeHeadingsInBodyLines(bodyLines) {
 
     // First pass: find minimum heading level outside code blocks
     for (const line of bodyLines) {
-        if (/^\s*(```|~~~)/.test(line)) {
+        if (isFenceToggleLine(line)) {
             inFence = !inFence;
             continue;
         }
-        if (inFence) continue;
+        if (inFence || /^\s*(?:>\s*)*(```|~~~)/.test(line)) continue;
 
         const m = line.match(/^\s*(#{1,6})\s+(.*)$/);
         if (m) {
@@ -1002,11 +1081,11 @@ function renormalizeHeadingsInBodyLines(bodyLines) {
     inFence = false;
 
     return bodyLines.map(line => {
-        if (/^\s*(```|~~~)/.test(line)) {
+        if (isFenceToggleLine(line)) {
             inFence = !inFence;
             return line;
         }
-        if (inFence) return line;
+        if (inFence || /^\s*(?:>\s*)*(```|~~~)/.test(line)) return line;
 
         const m = line.match(/^\s*(#{1,6})\s+(.*)$/);
         if (m) {
@@ -1610,7 +1689,7 @@ function parseBlocksFromLines(lines) {
                 i++;
                 while (i < n) {
                     blockLines.push(lines[i]);
-                    if (/^\s*\$\$/.test(lines[i])) {
+                    if (lines[i].includes("$$")) {
                         i++;
                         break;
                     }
@@ -1732,11 +1811,53 @@ function parseBlocksFromLines(lines) {
     return blocks;
 }
 
+function isValidMarkdownNoteFile(file) {
+    if (!file) return false;
+    if (typeof file.extension === "string") {
+        return file.extension.toLowerCase() === "md";
+    }
+    if (typeof file.path === "string") {
+        return /\.md$/i.test(file.path);
+    }
+    return true;
+}
+
+function findFallbackMarkdownFile(app) {
+    const mdLeaves = typeof app?.workspace?.getLeavesOfType === "function"
+        ? app.workspace.getLeavesOfType("markdown")
+        : [];
+    for (const leaf of mdLeaves) {
+        const lf = leaf?.view?.file;
+        if (lf && isValidMarkdownNoteFile(lf)) {
+            return lf;
+        }
+    }
+    return null;
+}
+
+async function ensureFolderPathExists(app, folderPath) {
+    const clean = String(folderPath || "").trim().replace(/^\/+|\/+$/g, "");
+    if (!clean || typeof app?.vault?.createFolder !== "function") return;
+    const parts = clean.split("/");
+    let cur = "";
+    for (const part of parts) {
+        cur = cur ? `${cur}/${part}` : part;
+        const existing = app?.vault?.getAbstractFileByPath ? app.vault.getAbstractFileByPath(cur) : null;
+        if (!existing) {
+            try {
+                await app.vault.createFolder(cur);
+            } catch (_) {
+                // Folder may already exist
+            }
+        }
+    }
+}
+
 function createAtomicNotes(tp, options = {}) {
     const promise = (async () => {
         const app = tp.app || window.app;
 
-        // 1. Determine the source file
+        // 1. Determine the source file (ignore non-Markdown files such as focused PDFs)
         let sourceFile = null;
         if (options.sourceFile) {
             sourceFile = typeof options.sourceFile === "string"
@@ -1744,13 +1865,17 @@ function createAtomicNotes(tp, options = {}) {
                 : options.sourceFile;
         } else if (tp.config && tp.config.target_file) {
             sourceFile = tp.config.target_file;
-        } else {
+        } else if (app?.workspace?.getActiveFile) {
             sourceFile = app.workspace.getActiveFile();
+        }
+
+        if (sourceFile && !isValidMarkdownNoteFile(sourceFile)) {
+            sourceFile = findFallbackMarkdownFile(app);
         }
 
         if (!sourceFile && tp.system) {
             const allMarkdownFiles = app.vault.getMarkdownFiles();
-            const displayNames = ["❌ Vorgang abbrechen", ...allMarkdownFiles.map(f => f.basename)];
+            const displayNames = ["Vorgang abbrechen", ...allMarkdownFiles.map(f => f.basename)];
             const values = ["CANCEL", ...allMarkdownFiles];
             const chosenSource = await tp.system.suggester(displayNames, values, false, "Welche Notiz soll aufgeteilt werden?");
             if (chosenSource === "CANCEL" || chosenSource === undefined || chosenSource === null) {
@@ -1887,7 +2012,7 @@ function createAtomicNotes(tp, options = {}) {
                             false,
                             "Möchtest du für weitere Wörter noch ein separates Template festlegen?"
                         );
-                        if (moreChosen === "CANCEL" || moreChosen === undefined) {
+                        if (moreChosen === "CANCEL" || moreChosen === undefined || moreChosen === null) {
                             new Notice("Abgebrochen: Vorgang abgebrochen.");
                             return "";
                         }
@@ -1932,11 +2057,11 @@ function createAtomicNotes(tp, options = {}) {
             const values = ["NONE", "CANCEL", ...allNotes];
 
             const chosenUp = await tp.system.suggester(displayAllNotes, values, false, "Welchem Oberthema sollen die erstellten Notes zugeordnet werden? (Optional)");
-            if (chosenUp === "CANCEL" || chosenUp === undefined) {
+            if (chosenUp === "CANCEL" || chosenUp === undefined || chosenUp === null) {
                 new Notice("Abgebrochen: Vorgang abgebrochen.");
                 return "";
             }
-            if (chosenUp !== "NONE" && chosenUp !== null) {
+            if (chosenUp !== "NONE") {
                 const upName = typeof chosenUp === "object" ? (chosenUp.basename || chosenUp.name || String(chosenUp)) : String(chosenUp);
                 if (upName && upName !== "[object Object]") {
                     existingTags = [upName];
@@ -1980,7 +2105,7 @@ function createAtomicNotes(tp, options = {}) {
         ];
         const tagValues = [false, true, "CANCEL"];
         const chosenTag = await tp.system.suggester(tagChoices, tagValues, false, "Soll der Tag 'addedByCode' hinzugefügt werden?");
-        if (chosenTag === "CANCEL" || chosenTag === undefined) {
+        if (chosenTag === "CANCEL" || chosenTag === undefined || chosenTag === null) {
             new Notice("Abgebrochen: Vorgang abgebrochen.");
             return "";
         }
@@ -2298,6 +2423,9 @@ function createAtomicNotes(tp, options = {}) {
     }
 
     // 7. Create notes in the vault
+    if (targetFolder) {
+        await ensureFolderPathExists(app, targetFolder);
+    }
     let createdCount = 0;
     const relevelHeadings = options.relevelHeadings !== false;
 
@@ -2507,3 +2635,5 @@ module.exports.mergeMetadataIntoFrontmatter = mergeMetadataIntoFrontmatter;
 module.exports.formatListItem = formatListItem;
 module.exports.extractListItems = extractListItems;
 module.exports.hasOuterArrayBrackets = hasOuterArrayBrackets;
+module.exports.parseBlocksFromLines = parseBlocksFromLines;
+module.exports.chooseContentHeading = chooseContentHeading;

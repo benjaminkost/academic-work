@@ -70,16 +70,104 @@ function isNonNoteHeading(title, stopHeadings = []) {
     return false;
 }
 
+function isFenceToggleLine(line) {
+    const m = line.match(/^\s*(?:>\s*)*(```|~~~)/);
+    if (!m) return false;
+    const fence = m[1];
+    const idx = line.indexOf(fence);
+    const rest = line.slice(idx + fence.length);
+    return !rest.includes(fence);
+}
+
+function processLineOutsideCodeAndDisplayMath(line, state, transformOutside) {
+    if (!state.inMath && isFenceToggleLine(line)) {
+        state.inFence = !state.inFence;
+        return line;
+    }
+    if (state.inFence) {
+        return line;
+    }
+    if (!state.inMath && /^\s*(?:>\s*)*(```|~~~)/.test(line)) {
+        return line;
+    }
+
+    let out = "";
+    let pos = 0;
+    const len = line.length;
+
+    while (pos < len) {
+        if (state.inMath) {
+            const closeIdx = line.indexOf("$$", pos);
+            if (closeIdx === -1) {
+                out += line.slice(pos);
+                pos = len;
+            } else {
+                out += line.slice(pos, closeIdx + 2);
+                pos = closeIdx + 2;
+                state.inMath = false;
+            }
+        } else {
+            let segStart = pos;
+            let k = pos;
+            let enteredMath = false;
+
+            while (k < len) {
+                if (line[k] === "\\") {
+                    k += 2;
+                    continue;
+                }
+                if (line[k] === "`") {
+                    let ticks = 1;
+                    while (k + ticks < len && line[k + ticks] === "`") ticks++;
+                    const tickSeq = "`".repeat(ticks);
+                    const endTick = line.indexOf(tickSeq, k + ticks);
+                    if (endTick !== -1) {
+                        if (k > segStart) {
+                            out += transformOutside(line.slice(segStart, k));
+                        }
+                        out += line.slice(k, endTick + ticks);
+                        k = endTick + ticks;
+                        segStart = k;
+                        continue;
+                    }
+                    k += ticks;
+                    continue;
+                }
+                if (line[k] === "$" && line[k + 1] === "$") {
+                    if (k > segStart) {
+                        out += transformOutside(line.slice(segStart, k));
+                    }
+                    out += "$$";
+                    pos = k + 2;
+                    state.inMath = true;
+                    enteredMath = true;
+                    break;
+                }
+                k++;
+            }
+
+            if (!enteredMath) {
+                if (segStart < len) {
+                    out += transformOutside(line.slice(segStart));
+                }
+                pos = len;
+            }
+        }
+    }
+
+    return out;
+}
+
 function replaceHeadingReferencesInText(text, headingMap) {
     if (!text || !headingMap || headingMap.size === 0) return text;
 
     let inFence = false;
     const lines = text.split(/\r?\n/).map(line => {
-        if (/^\s*(```|~~~)/.test(line)) {
+        if (isFenceToggleLine(line)) {
             inFence = !inFence;
             return line;
         }
-        if (inFence) return line;
+        if (inFence || /^\s*(?:>\s*)*(```|~~~)/.test(line)) return line;
 
         return line.replace(/(?<!\!)\[\[([^\]\r\n]+)\]\]/g, (match, inner, offset) => {
             if (isInsideInlineCode(line, offset)) {
@@ -104,7 +192,16 @@ function replaceHeadingReferencesInText(text, headingMap) {
                 sectionAnchor = "#" + parts.slice(1).join("#").trim();
             }
 
-            const rep = headingMap.get(headingKey);
+            let rep = headingMap.get(headingKey);
+            if (!rep && headingKey) {
+                const lowerKey = headingKey.toLowerCase();
+                for (const [key, val] of headingMap.entries()) {
+                    if (typeof key === "string" && key.toLowerCase() === lowerKey) {
+                        rep = val;
+                        break;
+                    }
+                }
+            }
             if (rep) {
                 const targetAnchor = rep.sectionAnchor || sectionAnchor;
                 if (linkTarget === rep.fileName || linkTarget === `${rep.fileName}${targetAnchor}`) {
@@ -138,31 +235,18 @@ function renumberFootnotesInText(text, headerText = "") {
 
     function scan(str) {
         if (!str) return;
-        let inFence = false;
-        let inMath = false;
-        const lines = str.split(/\r?\n/);
-        for (const line of lines) {
-            if (/^\s*(```|~~~)/.test(line)) {
-                inFence = !inFence;
-                continue;
-            }
-            if (inFence) continue;
-            if (/^\s*\$\$/.test(line)) {
-                inMath = !inMath;
-                continue;
-            }
-            if (inMath) continue;
-
-            for (const match of line.matchAll(/\[\^([a-zA-Z0-9_-]+)\](?!\s*:)/g)) {
-                const offset = match.index;
-                if (!isInsideInlineCode(line, offset)) {
+        const state = { inFence: false, inMath: false };
+        for (const line of str.split(/\r?\n/)) {
+            processLineOutsideCodeAndDisplayMath(line, state, (seg) => {
+                for (const match of seg.matchAll(/\[\^([a-zA-Z0-9_-]+)\](?!\s*:)/g)) {
                     const id = match[1];
                     if (!seen.has(id)) {
                         seen.add(id);
                         ids.push(id);
                     }
                 }
-            }
+                return seg;
+            });
         }
     }
 
@@ -177,32 +261,40 @@ function renumberFootnotesInText(text, headerText = "") {
         idMap.set(id, String(counter++));
     }
 
-    let inFence = false;
-    let inMath = false;
+    const replaceState = { inFence: false, inMath: false };
     const lines = text.split(/\r?\n/).map(line => {
-        if (/^\s*(```|~~~)/.test(line)) {
-            inFence = !inFence;
-            return line;
-        }
-        if (inFence) return line;
-        if (/^\s*\$\$/.test(line)) {
-            inMath = !inMath;
-            return line;
-        }
-        if (inMath) return line;
-
-        return line.replace(/\[\^([a-zA-Z0-9_-]+)\]/g, (match, id, offset) => {
-            if (isInsideInlineCode(line, offset)) {
-                return match;
-            }
-            if (idMap.has(id)) {
-                return `[^${idMap.get(id)}]`;
-            }
-            return match;
+        return processLineOutsideCodeAndDisplayMath(line, replaceState, (seg) => {
+            return seg.replace(/\[\^([a-zA-Z0-9_-]+)\]/g, (match, id) => {
+                return idMap.has(id) ? `[^${idMap.get(id)}]` : match;
+            });
         });
     });
 
     return lines.join("\n");
+}
+
+function isValidMarkdownNoteFile(file) {
+    if (!file) return false;
+    if (typeof file.extension === "string") {
+        return file.extension.toLowerCase() === "md";
+    }
+    if (typeof file.path === "string") {
+        return /\.md$/i.test(file.path);
+    }
+    return true;
+}
+
+function findFallbackMarkdownFile(app) {
+    const mdLeaves = typeof app?.workspace?.getLeavesOfType === "function"
+        ? app.workspace.getLeavesOfType("markdown")
+        : [];
+    for (const leaf of mdLeaves) {
+        const lf = leaf?.view?.file;
+        if (lf && isValidMarkdownNoteFile(lf)) {
+            return lf;
+        }
+    }
+    return null;
 }
 
 function createOverArchingNoteWithAtomicNotes(tp, options = {}) {
@@ -219,21 +311,24 @@ function createOverArchingNoteWithAtomicNotes(tp, options = {}) {
         }
 
         if (typeof createAtomicNotesFunc !== "function") {
-            new Notice("❌ tp.user.createAtomicNotes wurde nicht gefunden (createAtomicNotes.js im User-Scripts-Ordner?).");
+            new Notice("tp.user.createAtomicNotes wurde nicht gefunden.");
             return "";
         }
 
-        // Open file = overarching note
+        // Open file = overarching note (ignore non-Markdown files such as focused PDFs)
         let openFile = null;
         if (options.sourceFile) {
             openFile = typeof options.sourceFile === "string"
                 ? app.vault.getAbstractFileByPath(options.sourceFile)
                 : options.sourceFile;
         } else {
-            openFile = tp.config?.target_file ?? app.workspace.getActiveFile();
+            openFile = tp.config?.target_file ?? (app?.workspace?.getActiveFile ? app.workspace.getActiveFile() : null);
+        }
+        if (openFile && !isValidMarkdownNoteFile(openFile)) {
+            openFile = findFallbackMarkdownFile(app);
         }
         if (!openFile) {
-            new Notice("❌ Keine geöffnete Datei gefunden!");
+            new Notice("Keine geöffnete Markdown-Notiz gefunden!");
             return "";
         }
 
@@ -305,6 +400,7 @@ function createOverArchingNoteWithAtomicNotes(tp, options = {}) {
             existingTags: [openFile.basename],
             skipPrompt: options.skipPrompt ?? options.skipTemplatePrompt ?? false,
             silent: true,
+            updateSourceFile: false,
             addCodeTag: options.addCodeTag ?? options.addAddedByCode ?? false
         });
 
@@ -351,27 +447,60 @@ function createOverArchingNoteWithAtomicNotes(tp, options = {}) {
             const bodyStart = fm ? fm[0].length : 0;
             const body = content.slice(bodyStart);
 
+            const bodyLines = body.split("\n");
+            const foundHeadings = [];
+            let offset = 0;
+            let inFence = false;
+            let inMath = false;
+            for (const line of bodyLines) {
+                const lineStart = offset;
+                offset += line.length + 1;
+                if (!inMath && isFenceToggleLine(line)) {
+                    inFence = !inFence;
+                    continue;
+                }
+                if (inFence || (!inMath && /^\s*(?:>\s*)*(```|~~~)/.test(line))) {
+                    continue;
+                }
+                if (inMath) {
+                    if (line.includes("$$")) {
+                        inMath = false;
+                    }
+                    continue;
+                }
+                if (/^\s*\$\$/.test(line)) {
+                    const mIdx = line.indexOf("$$");
+                    if (!line.slice(mIdx + 2).includes("$$")) {
+                        inMath = true;
+                    }
+                    continue;
+                }
+                const hm = line.match(/^\s*(#{1,6})\s+(.*)$/);
+                if (hm) {
+                    foundHeadings.push({
+                        index: lineStart,
+                        level: hm[1].length,
+                        title: hm[2].trim()
+                    });
+                }
+            }
+
             let minHeadingLevel = 6;
-            let testM;
-            const testRegex = /^\s*(#+)\s+(.*)$/gm;
-            while ((testM = testRegex.exec(body)) !== null) {
-                minHeadingLevel = Math.min(minHeadingLevel, testM[1].length);
+            for (const h of foundHeadings) {
+                minHeadingLevel = Math.min(minHeadingLevel, h.level);
             }
 
             let firstIdx = -1;
             let stopIdx = -1;
-            const headingRegex = /^\s*(#+)\s+(.*)$/gm;
-            let m;
-            while ((m = headingRegex.exec(body)) !== null) {
-                if (firstIdx === -1) firstIdx = m.index;
-                const level = m[1].length;
-                const headingTitle = m[2].trim();
+            for (const h of foundHeadings) {
+                if (firstIdx === -1) firstIdx = h.index;
+                const headingTitle = h.title;
                 const cleanHeading = headingTitle.replace(/^(\d+[\.\-_)]?)+\s*/, "").replace(/\[\^[^\]]+\]/g, "").trim();
                 const isStop = stopHeadings.includes(headingTitle) ||
                                stopHeadings.includes(cleanHeading) ||
                                isNonNoteHeading(headingTitle, stopHeadings);
-                if (level <= minHeadingLevel && isStop) {
-                    stopIdx = m.index;
+                if (h.level <= minHeadingLevel && isStop) {
+                    stopIdx = h.index;
                     break;
                 }
             }

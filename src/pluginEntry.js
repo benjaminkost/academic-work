@@ -158,6 +158,7 @@ class NativeFuzzySuggestModal extends FuzzySuggestModal {
             value: Array.isArray(values) ? values[idx] : label
         }));
         this.resolved = false;
+        this.choseItem = false;
         this.selectedItem = null;
         if (placeholder) {
             this.setPlaceholder(placeholder);
@@ -172,22 +173,42 @@ class NativeFuzzySuggestModal extends FuzzySuggestModal {
         return item.label;
     }
 
-    onChooseItem(item) {
-        this.selectedItem = item;
-        this.resolved = true;
-        if (this._resolve) {
-            this._resolve(item.value);
+    selectSuggestion(value, evt) {
+        this.choseItem = true;
+        if (typeof super.selectSuggestion === "function") {
+            super.selectSuggestion(value, evt);
+        } else if (value && typeof value === "object" && "item" in value) {
+            this.close();
+            this.onChooseItem(value.item, evt);
+        } else {
+            this.close();
+            this.onChooseItem(value, evt);
         }
     }
 
-    onClose() {
-        super.onClose();
+    onChooseItem(item) {
+        this.choseItem = true;
+        this.selectedItem = item;
+        if (this.resolved) return;
+        this.resolved = true;
+        const chosenValue = item ? item.value : null;
         setTimeout(() => {
-            if (!this.resolved && this._resolve) {
+            if (this._resolve) {
+                this._resolve(chosenValue);
+            }
+        }, 10);
+    }
+
+    onClose() {
+        if (typeof super.onClose === "function") {
+            super.onClose();
+        }
+        setTimeout(() => {
+            if (!this.choseItem && !this.resolved && this._resolve) {
                 this.resolved = true;
                 this._resolve(null);
             }
-        }, 20);
+        }, 50);
     }
 
     openAndAwait() {
@@ -205,6 +226,7 @@ class NativeTextPromptModal extends Modal {
         this.defaultValue = defaultValue || "";
         this.multiline = Boolean(multiline);
         this.resolved = false;
+        this.submitted = false;
     }
 
     onOpen() {
@@ -229,17 +251,22 @@ class NativeTextPromptModal extends Modal {
 
         const submit = () => {
             if (this.resolved) return;
+            this.submitted = true;
             this.resolved = true;
             const val = inputEl.value;
             this.close();
-            if (this._resolve) this._resolve(val);
+            setTimeout(() => {
+                if (this._resolve) this._resolve(val);
+            }, 10);
         };
 
         cancelBtn.addEventListener("click", () => {
             if (this.resolved) return;
             this.resolved = true;
             this.close();
-            if (this._resolve) this._resolve(null);
+            setTimeout(() => {
+                if (this._resolve) this._resolve(null);
+            }, 10);
         });
         okBtn.addEventListener("click", submit);
 
@@ -260,10 +287,12 @@ class NativeTextPromptModal extends Modal {
 
     onClose() {
         this.contentEl.empty();
-        if (!this.resolved && this._resolve) {
-            this.resolved = true;
-            this._resolve(null);
-        }
+        setTimeout(() => {
+            if (!this.submitted && !this.resolved && this._resolve) {
+                this.resolved = true;
+                this._resolve(null);
+            }
+        }, 30);
     }
 
     openAndAwait() {
@@ -272,6 +301,52 @@ class NativeTextPromptModal extends Modal {
             this.open();
         });
     }
+}
+
+function isMarkdownFile(file) {
+    if (!file) return false;
+    if (typeof file.extension === "string") {
+        return file.extension.toLowerCase() === "md";
+    }
+    if (typeof file.path === "string") {
+        return /\.md$/i.test(file.path);
+    }
+    return true;
+}
+
+function getActiveMarkdownFile(app, plugin = null) {
+    const active = app?.workspace?.getActiveFile ? app.workspace.getActiveFile() : null;
+    if (active && isMarkdownFile(active)) {
+        return active;
+    }
+
+    const mdLeaves = typeof app?.workspace?.getLeavesOfType === "function"
+        ? app.workspace.getLeavesOfType("markdown")
+        : [];
+
+    if (plugin && plugin.lastActiveMarkdownPath) {
+        for (const leaf of mdLeaves) {
+            const lf = leaf?.view?.file;
+            if (lf && lf.path === plugin.lastActiveMarkdownPath && isMarkdownFile(lf)) {
+                return lf;
+            }
+        }
+        const cached = app?.vault?.getAbstractFileByPath
+            ? app.vault.getAbstractFileByPath(plugin.lastActiveMarkdownPath)
+            : null;
+        if (cached && isMarkdownFile(cached)) {
+            return cached;
+        }
+    }
+
+    for (const leaf of mdLeaves) {
+        const lf = leaf?.view?.file;
+        if (lf && isMarkdownFile(lf)) {
+            return lf;
+        }
+    }
+
+    return null;
 }
 
 /**
@@ -295,7 +370,7 @@ function createNativeTpAdapter(app, plugin) {
         obsidian,
         config: {
             get target_file() {
-                return app.workspace.getActiveFile();
+                return getActiveMarkdownFile(app, plugin);
             }
         },
         date: {
@@ -345,18 +420,18 @@ function createNativeTpAdapter(app, plugin) {
         },
         user: {
             createAtomicNotes: (tpCtx, opts) => createAtomicNotesMod(tpCtx || tp, {
-                templateFolder: resolveEffectiveTemplateFolder(app, plugin.settings.templateFolder),
-                targetFolder: plugin.settings.defaultTargetFolder,
+                templateFolder: resolveEffectiveTemplateFolder(app, (plugin?.settings || DEFAULT_SETTINGS).templateFolder),
+                targetFolder: (plugin?.settings || DEFAULT_SETTINGS).defaultTargetFolder,
                 ...opts
             }),
             createOverArchingNoteWithAtomicNotes: (tpCtx, opts) => createOverArchingMod(tpCtx || tp, {
-                templateFolder: resolveEffectiveTemplateFolder(app, plugin.settings.templateFolder),
-                targetFolder: plugin.settings.defaultTargetFolder,
+                templateFolder: resolveEffectiveTemplateFolder(app, (plugin?.settings || DEFAULT_SETTINGS).templateFolder),
+                targetFolder: (plugin?.settings || DEFAULT_SETTINGS).defaultTargetFolder,
                 ...opts
             }),
             createNumberedNotesWithTemplate: (tpCtx, opts) => createNumberedNotesMod(tpCtx || tp, {
-                templateFolder: resolveEffectiveTemplateFolder(app, plugin.settings.templateFolder),
-                targetFolder: plugin.settings.defaultTargetFolder,
+                templateFolder: resolveEffectiveTemplateFolder(app, (plugin?.settings || DEFAULT_SETTINGS).templateFolder),
+                targetFolder: (plugin?.settings || DEFAULT_SETTINGS).defaultTargetFolder,
                 ...opts
             }),
             insertPdfFootnote: (tpCtx, opts) => insertPdfFootnoteMod(tpCtx || tp, opts),
@@ -365,11 +440,11 @@ function createNativeTpAdapter(app, plugin) {
             createPdfFromTopics: (tpCtx, opts) => createPdfFromTopicsMod(tpCtx || tp, opts),
             replaceUpLink: (tpCtx, opts) => replaceUpLinkMod(tpCtx || tp, opts),
             findDifficultExercises: (tpCtx, opts) => findDifficultExercisesMod(tpCtx || tp, {
-                exerciseNoteTag: plugin.settings.exerciseNoteTag,
-                difficultTaskTag: plugin.settings.difficultTaskTag,
-                templateFolder: resolveEffectiveTemplateFolder(app, plugin.settings.templateFolder),
-                targetFolder: plugin.settings.defaultTargetFolder,
-                useTimestamp: plugin.settings.defaultUseTimestamp,
+                exerciseNoteTag: (plugin?.settings || DEFAULT_SETTINGS).exerciseNoteTag,
+                difficultTaskTag: (plugin?.settings || DEFAULT_SETTINGS).difficultTaskTag,
+                templateFolder: resolveEffectiveTemplateFolder(app, (plugin?.settings || DEFAULT_SETTINGS).templateFolder),
+                targetFolder: (plugin?.settings || DEFAULT_SETTINGS).defaultTargetFolder,
+                useTimestamp: (plugin?.settings || DEFAULT_SETTINGS).defaultUseTimestamp,
                 ...opts
             })
         }
@@ -1043,6 +1118,29 @@ class AcademicWorkSettingTab extends PluginSettingTab {
 class AcademicWorkPlugin extends Plugin {
     async onload() {
         await this.loadSettings();
+        this.lastActiveMarkdownPath = null;
+
+        const initialActive = this.app?.workspace?.getActiveFile ? this.app.workspace.getActiveFile() : null;
+        if (initialActive && isMarkdownFile(initialActive)) {
+            this.lastActiveMarkdownPath = initialActive.path;
+        }
+        if (typeof this.registerEvent === "function" && typeof this.app?.workspace?.on === "function") {
+            this.registerEvent(
+                this.app.workspace.on("file-open", (file) => {
+                    if (file && isMarkdownFile(file)) {
+                        this.lastActiveMarkdownPath = file.path;
+                    }
+                })
+            );
+            this.registerEvent(
+                this.app.workspace.on("active-leaf-change", (leaf) => {
+                    const file = leaf?.view?.file;
+                    if (file && isMarkdownFile(file)) {
+                        this.lastActiveMarkdownPath = file.path;
+                    }
+                })
+            );
+        }
 
         // Register Right-Sidebar Callouts View
         this.registerView(
@@ -1256,6 +1354,9 @@ module.exports.AcademicQuickBlankNotesModal = AcademicQuickBlankNotesModal;
 module.exports.AcademicWorkSettingTab = AcademicWorkSettingTab;
 module.exports.FolderInputSuggest = FolderInputSuggest;
 module.exports.TemplateInputSuggest = TemplateInputSuggest;
+module.exports.NativeFuzzySuggestModal = NativeFuzzySuggestModal;
+module.exports.NativeTextPromptModal = NativeTextPromptModal;
+module.exports.getActiveMarkdownFile = getActiveMarkdownFile;
 module.exports.createNativeTpAdapter = createNativeTpAdapter;
 module.exports.createBlankNotesBatch = createBlankNotesBatch;
 module.exports.VIEW_TYPE_QUESTIONS = VIEW_TYPE_QUESTIONS;

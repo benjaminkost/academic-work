@@ -41,8 +41,9 @@ const mockObsidian = {
     FuzzySuggestModal: class FuzzySuggestModal {
         constructor(app) { this.app = app; }
         setPlaceholder() {}
-        open() {}
-        close() {}
+        open() { if (this.onOpen) this.onOpen(); }
+        close() { if (this.onClose) this.onClose(); }
+        onClose() {}
     },
     AbstractInputSuggest: class AbstractInputSuggest {
         constructor(app, inputEl) { this.app = app; this.inputEl = inputEl; }
@@ -67,7 +68,7 @@ const lock = JSON.parse(fs.readFileSync(path.join(__dirname, "package-lock.json"
 const versions = JSON.parse(fs.readFileSync(path.join(__dirname, "versions.json"), "utf8"));
 assert.strictEqual(manifest.id, "academic-work");
 assert.strictEqual(manifest.name, "Academic Work");
-assert.strictEqual(manifest.version, "1.3.2");
+assert.strictEqual(manifest.version, "1.3.3");
 assert.strictEqual(pkg.version, manifest.version);
 assert.strictEqual(lock.version, manifest.version);
 assert.strictEqual(manifest.isDesktopOnly, false);
@@ -465,6 +466,149 @@ Text
         { skipPrompt: true, createNote: true, noteTitle: "Klausur-Wiederholung", useTimestamp: false }
     );
     assert(exRun.file && exCreatedFiles.has("Klausur-Wiederholung.md"));
+
+    // 9. Atomic note splitting with inline-closed multi-line math (\end{cases}$$),
+    //    callout dataviewjs fences, PDF active-file fallback, and modal race safety
+    const mathLectureContent = [
+        "---",
+        "tags:",
+        "  - notiz",
+        "---",
+        "**Notizen**",
+        "$$\\hat{f}(\\omega)=\\begin{cases}",
+        "reell \\\\",
+        "imaginaer",
+        "\\end{cases}$$",
+        "",
+        "$$",
+        "\\hat{f}_g(\\omega) = \\mathrm{Re}(\\hat{f}(\\omega))",
+        "$$",
+        "Vorbemerkung[^2].",
+        "",
+        "# Fouriertransformation",
+        "## Gerade Funktionen",
+        "Inhalt zu geraden Funktionen[^7].",
+        "",
+        "> [!info]- Simulation",
+        "> ```dataviewjs",
+        "> const link = \"[[Gerade Funktionen]]\";",
+        "> ```",
+        "",
+        "![[Vorlesung.pdf#page=45]]",
+        "",
+        "# Quellen",
+        "[^2]: [[Vorlesung.pdf#page=41]]",
+        "[^7]: [[Vorlesung.pdf#page=42]]"
+    ].join("\n");
+
+    const splitVaultFiles = new Map();
+    const lectureFileObj = {
+        path: "202611200711 - Analysis VL.md",
+        basename: "202611200711 - Analysis VL",
+        extension: "md",
+        content: mathLectureContent
+    };
+    const pdfActiveObj = {
+        path: "Vorlesung.pdf",
+        basename: "Vorlesung",
+        extension: "pdf"
+    };
+    splitVaultFiles.set(lectureFileObj.path, lectureFileObj);
+
+    let lectureModifyCalls = 0;
+    const splitMockApp = {
+        vault: {
+            getAbstractFileByPath: (p) => splitVaultFiles.get(p) || null,
+            getMarkdownFiles: () => Array.from(splitVaultFiles.values()).filter(f => f.extension === "md"),
+            read: async (f) => f.content,
+            modify: async (f, c) => {
+                if (f.path === lectureFileObj.path) lectureModifyCalls++;
+                f.content = c;
+            },
+            create: async (p, c) => {
+                const f = { path: p, basename: p.replace(/\.md$/, ""), extension: "md", content: c };
+                splitVaultFiles.set(p, f);
+                return f;
+            }
+        },
+        metadataCache: {
+            getFirstLinkpathDest: () => null
+        },
+        workspace: {
+            // Simulate focused PDF viewer while Markdown note is open in a workspace leaf
+            getActiveFile: () => pdfActiveObj,
+            getLeavesOfType: (type) => type === "markdown" ? [{ view: { file: lectureFileObj } }] : []
+        }
+    };
+
+    assert.strictEqual(AcademicWorkPlugin.getActiveMarkdownFile(splitMockApp), lectureFileObj);
+
+    const splitTp = AcademicWorkPlugin.createNativeTpAdapter(splitMockApp, plugin);
+    splitTp.date = { now: () => "202612011600" };
+    splitTp.system = {
+        suggester: async (_labels, values) => values[0],
+        prompt: async () => ""
+    };
+
+    await cores.createOverArchingNoteWithAtomicNotes(splitTp, {
+        stopHeadings: ["Übungsaufgaben", "Quellen", "Referenz", "Unterthemen"]
+    });
+
+    assert(splitVaultFiles.has("202612011600 - Fouriertransformation.md"), "Top-level heading after \\end{cases}$$ must be split");
+    assert(splitVaultFiles.has("202612011600 - Gerade Funktionen.md"), "Sub-heading must be split");
+    assert.strictEqual(lectureModifyCalls, 1, "Overarching note must be modified only once");
+
+    const gerNote = splitVaultFiles.get("202612011600 - Gerade Funktionen.md").content;
+    assert(gerNote.includes("[^1]"), "Footnote [^7] in atomic note must renumber to [^1]");
+    assert(gerNote.includes("[^1]: [[Vorlesung.pdf#page=42]]"), "Footnote definition must transfer and renumber to [^1]");
+    assert(gerNote.includes('const link = "[[Gerade Funktionen]]";'), "Callout dataviewjs fence must protect inner links from rewriting");
+
+    const updatedOverarching = lectureFileObj.content;
+    assert(updatedOverarching.includes("Vorbemerkung[^1]."), "Footnote after \\end{cases}$$ in overarching preamble must renumber to [^1]");
+    assert(updatedOverarching.includes("# Unterthemen"), "Overarching note must contain # Unterthemen");
+    assert(!updatedOverarching.includes("![[Vorlesung.pdf#page=45]]"), "Transferred section with PDF embed must be removed cleanly");
+
+    // 9b. chooseContentHeading distinguishes AFTER_METADATA vs Escape (null)
+    const cancelSplit = await cores.createAtomicNotes.chooseContentHeading(
+        { system: { suggester: async () => null } },
+        {},
+        "---\n---\n",
+        "# Kernaussagen\n"
+    );
+    assert.strictEqual(cancelSplit.cancelled, true);
+
+    const afterMetaSplit = await cores.createAtomicNotes.chooseContentHeading(
+        { system: { suggester: async (_labels, values) => values[0] } },
+        {},
+        "---\n---\n",
+        "# Kernaussagen\n"
+    );
+    assert.strictEqual(Boolean(afterMetaSplit.cancelled), false);
+    assert.strictEqual(afterMetaSplit.templateEnd, "# Kernaussagen\n");
+
+    // 9c. NativeFuzzySuggestModal resolves item even when close() runs >30ms before onChooseItem
+    const modalSelectTest = new AcademicWorkPlugin.NativeFuzzySuggestModal(
+        splitMockApp,
+        ["Alpha", "Beta"],
+        ["VAL_A", "VAL_B"],
+        "Pick"
+    );
+    const selectPromise = modalSelectTest.openAndAwait();
+    modalSelectTest.choseItem = true;
+    modalSelectTest.close();
+    await new Promise(r => setTimeout(r, 60));
+    modalSelectTest.onChooseItem(modalSelectTest.getItems()[1]);
+    assert.strictEqual(await selectPromise, "VAL_B");
+
+    const modalEscTest = new AcademicWorkPlugin.NativeFuzzySuggestModal(
+        splitMockApp,
+        ["Alpha"],
+        ["VAL_A"],
+        "Pick"
+    );
+    const escPromise = modalEscTest.openAndAwait();
+    modalEscTest.close();
+    assert.strictEqual(await escPromise, null);
 
     plugin.onunload();
     console.log("ACADEMIC_WORK_PLUGIN_TESTS_PASSED", {
