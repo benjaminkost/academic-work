@@ -1,6 +1,6 @@
 {
   "name": "academic-work",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "description": "Offline academic workflows for Obsidian: hybrid topic & LaTeX formula vault search, universal callout finder & sidebar, atomic note splitter, batch & blank note creators, difficult exercises finder, metadata folder organizer, topic PDF compiler, up-link refactoring, and source footnotes.",
   "main": "main.js",
   "scripts": {
