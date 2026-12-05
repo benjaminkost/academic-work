@@ -21,12 +21,14 @@ const moveNotesContainingMetadataMod = require("./cores/moveNotesContainingMetad
 const createPdfFromTopicsMod = require("./cores/createPdfFromTopics.js");
 const replaceUpLinkMod = require("./cores/replaceUpLink.js");
 const findDifficultExercisesMod = require("./cores/findDifficultExercises.js");
+const searchVaultMod = require("./cores/searchVault.js");
 
 const VIEW_TYPE_QUESTIONS = "academic-work-questions-view";
 
 const DEFAULT_SETTINGS = {
     templateFolder: "",
     defaultTargetFolder: "",
+    searchIndexFolder: "",
     upPropertyName: "up",
     sourcesHeadings: "Quellen, Sources",
     stopHeadings: "Übungsaufgaben, Quellen, Referenz, Unterthemen",
@@ -445,6 +447,16 @@ function createNativeTpAdapter(app, plugin) {
                 templateFolder: resolveEffectiveTemplateFolder(app, (plugin?.settings || DEFAULT_SETTINGS).templateFolder),
                 targetFolder: (plugin?.settings || DEFAULT_SETTINGS).defaultTargetFolder,
                 useTimestamp: (plugin?.settings || DEFAULT_SETTINGS).defaultUseTimestamp,
+                ...opts
+            }),
+            searchVault: (tpCtx, opts) => searchVaultMod(tpCtx || tp, {
+                templateFolder: resolveEffectiveTemplateFolder(app, (plugin?.settings || DEFAULT_SETTINGS).templateFolder),
+                searchIndexFolder: (plugin?.settings || DEFAULT_SETTINGS).searchIndexFolder,
+                ...opts
+            }),
+            searchVaultByTopicOrFormula: (tpCtx, opts) => searchVaultMod(tpCtx || tp, {
+                templateFolder: resolveEffectiveTemplateFolder(app, (plugin?.settings || DEFAULT_SETTINGS).templateFolder),
+                searchIndexFolder: (plugin?.settings || DEFAULT_SETTINGS).searchIndexFolder,
                 ...opts
             })
         }
@@ -1108,6 +1120,26 @@ class AcademicWorkSettingTab extends PluginSettingTab {
                     this.plugin.settings.difficultTaskTag = value.trim().replace(/^#+/, "") || "schwer";
                     await this.plugin.saveSettings();
                 }));
+
+        // ---- Vault Search Settings ----
+        containerEl.createEl("h3", { text: "Vault-Suche" });
+
+        new Setting(containerEl)
+            .setName("Optionaler Vektor-Index-Ordner")
+            .setDesc("Relativer Pfad im Vault zu einem lokalen Suchindex-Ordner (leer lassen für Live-Index bzw. automatische Erkennung).")
+            .addText(text => {
+                text
+                    .setPlaceholder("Leer = Live-Index / automatische Erkennung")
+                    .setValue(this.plugin.settings.searchIndexFolder || "")
+                    .onChange(async (value) => {
+                        this.plugin.settings.searchIndexFolder = value.trim();
+                        await this.plugin.saveSettings();
+                    });
+                attachFolderSuggest(this.app, text.inputEl, async (folder) => {
+                    this.plugin.settings.searchIndexFolder = folder;
+                    await this.plugin.saveSettings();
+                });
+            });
     }
 }
 
@@ -1286,14 +1318,55 @@ class AcademicWorkPlugin extends Plugin {
             }
         });
 
+        // 13. Hybrid Vault Search (Topics, Formulas & Metadata Filters)
+        this.addCommand({
+            id: "search-vault",
+            name: "Vault durchsuchen (Thema, Formel & Filter)",
+            callback: async () => {
+                await this.openVaultSearchModal();
+            }
+        });
+
         // Settings tab
         this.addSettingTab(new AcademicWorkSettingTab(this.app, this));
+
+        // Pre-warm search engine & metadata index silently after Obsidian finishes loading layout
+        if (typeof this.app?.workspace?.onLayoutReady === "function") {
+            this.app.workspace.onLayoutReady(() => {
+                setTimeout(() => {
+                    searchVaultMod.warmUpSearchCache(this.app, {
+                        templateFolder: this.getEffectiveTemplateFolder(),
+                        searchIndexFolder: this.settings.searchIndexFolder
+                    }).catch(() => {});
+                }, 600);
+            });
+        }
     }
 
     onunload() {
         if (this.app?.workspace?.detachLeavesOfType) {
             this.app.workspace.detachLeavesOfType(VIEW_TYPE_QUESTIONS);
         }
+    }
+
+    openPluginSettings() {
+        if (this.app?.setting) {
+            if (typeof this.app.setting.open === "function") {
+                this.app.setting.open();
+            }
+            if (typeof this.app.setting.openTabById === "function" && this.manifest?.id) {
+                this.app.setting.openTabById(this.manifest.id);
+            }
+        }
+    }
+
+    async openVaultSearchModal(extraOptions = {}) {
+        const tp = createNativeTpAdapter(this.app, this);
+        return await searchVaultMod(tp, {
+            templateFolder: this.getEffectiveTemplateFolder(),
+            searchIndexFolder: this.settings.searchIndexFolder,
+            ...extraOptions
+        });
     }
 
     getStopHeadingsList() {
@@ -1337,6 +1410,9 @@ class AcademicWorkPlugin extends Plugin {
     async loadSettings() {
         const loaded = (typeof this.loadData === "function") ? await this.loadData() : null;
         this.settings = Object.assign({}, DEFAULT_SETTINGS, loaded || {});
+        for (const legacyKey of ["aiProvider", "aiTokens", "aiModels", "aiBaseUrls"]) {
+            delete this.settings[legacyKey];
+        }
     }
 
     async saveSettings() {
@@ -1369,5 +1445,6 @@ module.exports.cores = {
     moveNotesContainingMetadata: moveNotesContainingMetadataMod,
     createPdfFromTopics: createPdfFromTopicsMod,
     replaceUpLink: replaceUpLinkMod,
-    findDifficultExercises: findDifficultExercisesMod
+    findDifficultExercises: findDifficultExercisesMod,
+    searchVault: searchVaultMod
 };

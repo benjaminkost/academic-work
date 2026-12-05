@@ -27,11 +27,48 @@ const mockObsidian = {
         constructor(app, plugin) { this.app = app; this.plugin = plugin; }
     },
     Setting: class Setting {
-        constructor() {}
-        setName() { return this; }
-        setDesc() { return this; }
-        addText(cb) { cb({ setPlaceholder() { return this; }, setValue() { return this; }, onChange() { return this; } }); return this; }
-        addToggle(cb) { cb({ setValue() { return this; }, onChange() { return this; } }); return this; }
+        constructor() { this._controls = {}; }
+        setName(n) { this.name = n; return this; }
+        setDesc(d) { this.desc = d; return this; }
+        addText(cb) {
+            const inputEl = { type: "text", value: "", trigger() {}, addEventListener() {} };
+            const ctrl = {
+                inputEl,
+                setPlaceholder(p) { inputEl.placeholder = p; return this; },
+                setValue(v) { inputEl.value = v; return this; },
+                onChange(fn) { this._onChange = fn; return this; }
+            };
+            this._controls.text = ctrl;
+            cb(ctrl);
+            return this;
+        }
+        addToggle(cb) {
+            const ctrl = { setValue() { return this; }, onChange(fn) { this._onChange = fn; return this; } };
+            this._controls.toggle = ctrl;
+            cb(ctrl);
+            return this;
+        }
+        addDropdown(cb) {
+            const opts = {};
+            const ctrl = {
+                options: opts,
+                addOption(k, v) { opts[k] = v; return this; },
+                setValue(v) { this.value = v; return this; },
+                onChange(fn) { this._onChange = fn; return this; }
+            };
+            this._controls.dropdown = ctrl;
+            cb(ctrl);
+            return this;
+        }
+        addButton(cb) {
+            const ctrl = {
+                setButtonText(t) { this.text = t; return this; },
+                onClick(fn) { this._onClick = fn; return this; }
+            };
+            this._controls.button = ctrl;
+            cb(ctrl);
+            return this;
+        }
     },
     Modal: class Modal {
         constructor(app) { this.app = app; this.contentEl = { empty() {}, createEl() { return { style: {}, createEl: () => ({ style: {}, addEventListener() {} }), addEventListener() {} }; } }; }
@@ -68,19 +105,18 @@ const lock = JSON.parse(fs.readFileSync(path.join(__dirname, "package-lock.json"
 const versions = JSON.parse(fs.readFileSync(path.join(__dirname, "versions.json"), "utf8"));
 assert.strictEqual(manifest.id, "academic-work");
 assert.strictEqual(manifest.name, "Academic Work");
-assert.strictEqual(manifest.version, "1.3.3");
+assert.strictEqual(manifest.version, "1.4.0");
 assert.strictEqual(pkg.version, manifest.version);
 assert.strictEqual(lock.version, manifest.version);
 assert.strictEqual(manifest.isDesktopOnly, false);
 assert.strictEqual(versions[manifest.version], manifest.minAppVersion);
 
-// Verify zero personal paths & zero getAllLoadedFiles in bundled main.js
+// Verify zero hardcoded local machine paths & zero getAllLoadedFiles in bundled main.js
 const mainJsContent = fs.readFileSync(path.join(__dirname, "main.js"), "utf8");
 for (const forbidden of [
-    "Ben Kostka",
-    "1 - Rough Notes",
-    "5 - Templates and Scripts",
-    "6 - Wiki",
+    "/Users/",
+    "C:\\Users\\",
+    "iCloud~md~obsidian",
     "getAllLoadedFiles"
 ]) {
     assert(!mainJsContent.includes(forbidden), `Forbidden token found in main.js: ${forbidden}`);
@@ -105,7 +141,7 @@ assert.strictEqual(typeof AcademicWorkPlugin, "function");
     const plugin = new AcademicWorkPlugin(mockApp, manifest);
     await plugin.onload();
 
-    // Verify all 12 commands are registered
+    // Verify all 13 commands are registered
     const cmdIds = plugin._commands.map(c => c.id);
     assert.deepStrictEqual(cmdIds, [
         "find-question-callouts",
@@ -119,7 +155,8 @@ assert.strictEqual(typeof AcademicWorkPlugin, "function");
         "move-notes-containing-metadata",
         "create-pdf-from-topics",
         "replace-up-link",
-        "find-difficult-exercises"
+        "find-difficult-exercises",
+        "search-vault"
     ]);
 
     // Verify sidebar ItemView & Settings tab registered
@@ -609,6 +646,117 @@ Text
     const escPromise = modalEscTest.openAndAwait();
     modalEscTest.close();
     assert.strictEqual(await escPromise, null);
+
+    // 10. Settings Tab renders without any AI settings & legacy AI keys are dropped
+    const settingTab = plugin._settingTabs[0];
+    settingTab.containerEl = { empty() {}, createEl() { return {}; } };
+    settingTab.display();
+    assert.strictEqual(cores.aiProviderClient, undefined, "AI client must be removed");
+    for (const k of ["aiProvider", "aiTokens", "aiModels", "aiBaseUrls"]) {
+        assert(!(k in plugin.settings), `Legacy AI setting must be removed: ${k}`);
+    }
+    assert(!/KI-Dienst|API-Token|generativelanguage/.test(mainJsContent), "No AI settings may remain in main.js");
+
+    // 11. Standalone Hybrid Vault Search
+    const searchNotesData = [
+        {
+            path: "Physik/Elektrische Flussdichte.md",
+            basename: "202601101200 - Elektrische Flussdichte",
+            parent: { path: "Physik" },
+            fm: { tags: ["elektrodynamik"], aliases: ["Verschiebungsdichte"], up: ["[[Elektrostatik]]"] },
+            content: [
+                "---",
+                "tags:",
+                "  - elektrodynamik",
+                "---",
+                "# Definition",
+                "Für eine Plattenanordnung gilt $\\vec{D} = \\frac{Q}{A} = \\varepsilon \\vec{E}$.",
+                "# Grenzflächen",
+                "Die Normalkomponente springt um die Flächenladungsdichte."
+            ].join("\n")
+        },
+        {
+            path: "Mathematik/Zuordnungssatz Fourier.md",
+            basename: "202602150900 - Zuordnungssatz Fourier",
+            parent: { path: "Mathematik" },
+            fm: { tags: ["analysis"], aliases: ["Symmetrie Fouriertransformation"] },
+            content: [
+                "---",
+                "tags:",
+                "  - analysis",
+                "---",
+                "# Gerade reellwertige Funktionen",
+                "Ist $f$ gerade und reellwertig, dann ist auch $\\hat{f}(\\omega) = 2 \\int_0^\\infty f(t)\\cos(\\omega t)\\,dt$ reell und gerade."
+            ].join("\n")
+        },
+        {
+            path: "Mechanik/Optische Phononen.md",
+            basename: "202603011400 - Optische Phononen",
+            parent: { path: "Mechanik" },
+            fm: { tags: ["festkoerper"] },
+            content: [
+                "---",
+                "tags:",
+                "  - festkoerper",
+                "---",
+                "# Zweiatomige Kette",
+                "Zwei unterschiedliche Massen $M_1, M_2$ schwingen im optischen Zweig gegenphasig zueinander."
+            ].join("\n")
+        }
+    ];
+
+    const searchFileMap = new Map();
+    const searchCacheMap = new Map();
+    for (const item of searchNotesData) {
+        const fObj = {
+            path: item.path,
+            basename: item.basename,
+            extension: "md",
+            parent: item.parent,
+            stat: { ctime: Date.now(), mtime: Date.now() },
+            content: item.content
+        };
+        searchFileMap.set(item.path, fObj);
+        searchCacheMap.set(item.path, { frontmatter: item.fm });
+    }
+
+    const searchMockApp = {
+        vault: {
+            getName: () => "unit-test-vault",
+            getMarkdownFiles: () => Array.from(searchFileMap.values()),
+            getAllFolders: () => [{ path: "Physik" }, { path: "Mathematik" }, { path: "Mechanik" }],
+            getAbstractFileByPath: (p) => searchFileMap.get(p) || null,
+            cachedRead: async (f) => f.content,
+            read: async (f) => f.content
+        },
+        metadataCache: {
+            getFileCache: (f) => searchCacheMap.get(f.path) || {},
+            resolvedLinks: {}
+        },
+        workspace: {}
+    };
+
+    // 11a. Formula equivalence search: $D=Q/A$ matches \vec{D} = \frac{Q}{A}
+    const formulaSearchRes = await cores.searchVault(
+        { app: searchMockApp },
+        { query: "$D=Q/A$", skipPrompt: true, forceReload: true }
+    );
+    assert(formulaSearchRes.results.length >= 1, "Formula search must return matches");
+    assert.strictEqual(formulaSearchRes.results[0].note.p, "Physik/Elektrische Flussdichte.md");
+
+    // 11b. Metadata filter + lexical search (#analysis)
+    const filteredSearchRes = await cores.searchVault(
+        { app: searchMockApp },
+        { query: "gerade Funktion Spektrum", filters: ["#analysis"], skipPrompt: true }
+    );
+    assert.strictEqual(filteredSearchRes.results.length, 1);
+    assert.strictEqual(filteredSearchRes.results[0].note.p, "Mathematik/Zuordnungssatz Fourier.md");
+
+    // 11c. LaTeX-Suite live inline expansion ($Q/$ -> $\frac{Q}{}$)
+    const expFrac = cores.searchVault.applyLatexSuiteLiveExpansion("Formel $Q/$", 10);
+    assert.strictEqual(expFrac.expanded, true);
+    assert.strictEqual(expFrac.value, "Formel $\\frac{Q}{}$");
+    assert.strictEqual(cores.searchVault.performAiVaultSearch, undefined, "AI search must be removed from searchVault");
 
     plugin.onunload();
     console.log("ACADEMIC_WORK_PLUGIN_TESTS_PASSED", {

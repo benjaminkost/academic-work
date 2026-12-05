@@ -22,7 +22,8 @@ const coreFiles = [
     "moveNotesContainingMetadata.js",
     "createPdfFromTopics.js",
     "replaceUpLink.js",
-    "findDifficultExercises.js"
+    "findDifficultExercises.js",
+    "searchVault.js"
 ];
 
 const modulesMap = {};
