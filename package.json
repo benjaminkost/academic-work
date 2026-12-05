@@ -1,7 +1,7 @@
 {
   "name": "academic-work",
   "version": "1.4.0",
-  "description": "Academic note workflows for Obsidian: universal callout finder & sidebar, atomic note splitter, overarching note splitter, batch & blank note creators, metadata folder organizer, topic PDF compiler, up-link refactoring, and source footnotes.",
+  "description": "Offline academic workflows for Obsidian: hybrid topic & LaTeX formula vault search, universal callout finder & sidebar, atomic note splitter, batch & blank note creators, difficult exercises finder, metadata folder organizer, topic PDF compiler, up-link refactoring, and source footnotes.",
   "main": "main.js",
   "scripts": {
     "build": "node build.js",
@@ -12,6 +12,9 @@
     "obsidian-plugin",
     "zettelkasten",
     "academic",
+    "vault-search",
+    "latex",
+    "offline-search",
     "footnotes",
     "callouts",
     "atomic-notes"
