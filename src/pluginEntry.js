@@ -1330,6 +1330,14 @@ class AcademicWorkPlugin extends Plugin {
         // Settings tab
         this.addSettingTab(new AcademicWorkSettingTab(this.app, this));
 
+        // Register real-time Vault & MetadataCache listeners for instant search index updates
+        if (typeof searchVaultMod.registerSearchVaultEvents === "function") {
+            searchVaultMod.registerSearchVaultEvents(this, () => ({
+                templateFolder: this.getEffectiveTemplateFolder(),
+                searchIndexFolder: this.settings.searchIndexFolder
+            }));
+        }
+
         // Pre-warm search engine & metadata index silently after Obsidian finishes loading layout
         if (typeof this.app?.workspace?.onLayoutReady === "function") {
             this.app.workspace.onLayoutReady(() => {

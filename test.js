@@ -105,7 +105,7 @@ const lock = JSON.parse(fs.readFileSync(path.join(__dirname, "package-lock.json"
 const versions = JSON.parse(fs.readFileSync(path.join(__dirname, "versions.json"), "utf8"));
 assert.strictEqual(manifest.id, "academic-work");
 assert.strictEqual(manifest.name, "Academic Work");
-assert.strictEqual(manifest.version, "1.4.1");
+assert.strictEqual(manifest.version, "1.5.0");
 assert.strictEqual(pkg.version, manifest.version);
 assert.strictEqual(lock.version, manifest.version);
 assert.strictEqual(manifest.isDesktopOnly, false);
@@ -757,6 +757,165 @@ Text
     assert.strictEqual(expFrac.expanded, true);
     assert.strictEqual(expFrac.value, "Formel $\\frac{Q}{}$");
     assert.strictEqual(cores.searchVault.performAiVaultSearch, undefined, "AI search must be removed from searchVault");
+
+    // 11d. Enhanced LaTeX mathematical equivalences (\vec vs \mathbf vs \underline, rot/div/grad, derivatives, sub/sup order)
+    const { canonicalizeFormula, computeFormulaSimilarity, decomposeGermanCompound } = cores.searchVault;
+    assert.strictEqual(
+        canonicalizeFormula("\\nabla \\times \\vec{E} = -\\frac{\\partial \\vec{B}}{\\partial t}"),
+        canonicalizeFormula("\\operatorname{rot} \\mathbf{E} = -\\partial_t \\underline{B}"),
+        "Maxwell curl equation must canonicalize identically across \\nabla\\times / \\operatorname{rot} and \\partial_t"
+    );
+    assert.notStrictEqual(
+        canonicalizeFormula("\\nabla \\times \\vec{E}"),
+        canonicalizeFormula("\\nabla \\cdot \\vec{E}"),
+        "Curl (\\nabla\\times) and Divergence (\\nabla\\cdot) must never collide"
+    );
+    assert.strictEqual(
+        canonicalizeFormula("\\nabla \\cdot \\vec{D} = \\rho"),
+        canonicalizeFormula("\\mathrm{div}\\,\\mathbf{D} = \\varrho"),
+        "Divergence and rho/varrho must match identically"
+    );
+    assert.strictEqual(
+        canonicalizeFormula("\\operatorname{grad} \\varphi"),
+        canonicalizeFormula("\\nabla \\phi"),
+        "Gradient and nabla + phi/varphi must match identically"
+    );
+    assert.strictEqual(
+        canonicalizeFormula("\\dot{q} = I"),
+        canonicalizeFormula("\\frac{\\mathrm{d}q}{\\mathrm{d}t} = I"),
+        "Time dot derivative \\dot{q} must match dq/dt"
+    );
+    assert.strictEqual(
+        canonicalizeFormula("B^2_z + B_{\\text{max}}"),
+        canonicalizeFormula("B_z^2 + B_{max}"),
+        "Subscript/superscript ordering and text subscripts must canonicalize identically"
+    );
+    const reorderedFactorSim = computeFormulaSimilarity(
+        "\\frac{\\mu_0}{4\\pi} \\frac{I}{r}",
+        { af: ["B = \\frac{\\mu_0 I}{4\\pi r}"] }
+    );
+    assert(reorderedFactorSim.score >= 0.78, `Reordered product factors should score high, got ${reorderedFactorSim.score}`);
+
+    // 11e. German compound decomposition (Komposita), full-text long-section BM25 & vault-wide fuzzy search
+    const compSchleife = decomposeGermanCompound("Leiterschleife");
+    assert(compSchleife.includes("leiter") && compSchleife.includes("schleife"), "Leiterschleife must decompose into leiter + schleife");
+    const compDichte = decomposeGermanCompound("Flächenladungsdichte");
+    assert(compDichte.includes("ladung") && compDichte.includes("dichte"), "Flächenladungsdichte must decompose into ladung + dichte");
+
+    // Querying "Ladungsdichte" finds "Elektrische Flussdichte.md" via body compound "Flächenladungsdichte"
+    const compSearchRes = await cores.searchVault(
+        { app: searchMockApp },
+        { query: "Ladungsdichte", skipPrompt: true }
+    );
+    assert(compSearchRes.results.length >= 1 && compSearchRes.results[0].note.p === "Physik/Elektrische Flussdichte.md");
+
+    // Typo fuzzy search across body text ("gegenphasik" -> "gegenphasig" in Optische Phononen.md)
+    const fuzzyBodyRes = await cores.searchVault(
+        { app: searchMockApp },
+        { query: "gegenphasik", skipPrompt: true }
+    );
+    assert(fuzzyBodyRes.results.length >= 1 && fuzzyBodyRes.results[0].note.p === "Mechanik/Optische Phononen.md");
+
+    // 11f. Real-time live indexing (create, modify deep section >1000 chars + new formula, rename, delete) WITHOUT forceReload
+    const vaultListeners = {};
+    const liveSearchApp = {
+        ...searchMockApp,
+        vault: {
+            ...searchMockApp.vault,
+            getName: () => "live-event-test-vault",
+            on: (evt, cb) => {
+                vaultListeners[evt] = cb;
+                return { evt, cb };
+            }
+        },
+        metadataCache: {
+            ...searchMockApp.metadataCache,
+            on: (evt, cb) => {
+                vaultListeners[`mc:${evt}`] = cb;
+                return { evt, cb };
+            }
+        }
+    };
+    const registeredEvts = [];
+    cores.searchVault.registerSearchVaultEvents({
+        app: liveSearchApp,
+        registerEvent: (e) => registeredEvts.push(e)
+    });
+    assert(registeredEvts.length >= 4, "Vault and metadataCache events must be registered");
+
+    // Warm initial cache
+    await cores.searchVault({ app: liveSearchApp }, { query: "Phononen", skipPrompt: true, forceReload: true });
+
+    // Create a brand-new note with a >1000-char section and Faraday curl formula
+    const longFiller = "In der Elektrodynamik betrachten wir ruhende und bewegte Konturen im Raum. ".repeat(18);
+    const newLiveFile = {
+        path: "Physik/Induktionsgesetz.md",
+        basename: "202612091200 - Induktionsgesetz",
+        extension: "md",
+        parent: { path: "Physik" },
+        stat: { ctime: Date.now(), mtime: Date.now() + 1000, size: 1800 },
+        content: [
+            "---",
+            "tags:",
+            "  - elektrodynamik",
+            "---",
+            "# Differentielle Form",
+            longFiller,
+            "Am Ende des langen Abschnitts steht die Wirbelstärke der Leiterschleife sowie $\\nabla \\times \\vec{E} = -\\frac{\\partial \\vec{B}}{\\partial t}$."
+        ].join("\n")
+    };
+    searchFileMap.set(newLiveFile.path, newLiveFile);
+    searchCacheMap.set(newLiveFile.path, { frontmatter: { tags: ["elektrodynamik"] } });
+    vaultListeners.create(newLiveFile);
+
+    // Search immediately WITHOUT forceReload: both deep text (>1300 chars in) and equivalent formula (\operatorname{rot} \mathbf{E}) must hit!
+    const liveFormulaHit = await cores.searchVault(
+        { app: liveSearchApp },
+        { query: "$\\operatorname{rot} \\mathbf{E} = -\\partial_t \\mathbf{B}$", skipPrompt: true }
+    );
+    assert(liveFormulaHit.results.length >= 1 && liveFormulaHit.results[0].note.p === "Physik/Induktionsgesetz.md", "Live-created note must be found immediately via equivalent rot/partial_t formula");
+
+    const liveDeepTextHit = await cores.searchVault(
+        { app: liveSearchApp },
+        { query: "Wirbelstärke Schleife", skipPrompt: true }
+    );
+    assert(liveDeepTextHit.results.length >= 1 && liveDeepTextHit.results[0].note.p === "Physik/Induktionsgesetz.md", "Deep paragraph >1300 chars and decompounded Leiterschleife must be found immediately");
+
+    // Modify the live note with a new formula and verify instant update
+    newLiveFile.content += "\n# Integralform\n$$\\oint_C \\vec{E} \\cdot \\mathrm{d}\\vec{s} = -\\dot{\\Phi}$$";
+    newLiveFile.stat = { ctime: newLiveFile.stat.ctime, mtime: Date.now() + 5000, size: newLiveFile.content.length };
+    vaultListeners.modify(newLiveFile);
+
+    const liveModifiedHit = await cores.searchVault(
+        { app: liveSearchApp },
+        { query: "$\\frac{d\\Phi}{dt}$", skipPrompt: true }
+    );
+    assert(liveModifiedHit.results.length >= 1 && liveModifiedHit.results[0].note.p === "Physik/Induktionsgesetz.md", "Modified note with -\\dot{\\Phi} must match d\\Phi/dt immediately");
+
+    // Rename the live note and verify old path is gone and new path is returned
+    const oldLivePath = newLiveFile.path;
+    searchFileMap.delete(oldLivePath);
+    newLiveFile.path = "Physik/Faradaysches Induktionsgesetz.md";
+    newLiveFile.basename = "202612091200 - Faradaysches Induktionsgesetz";
+    searchFileMap.set(newLiveFile.path, newLiveFile);
+    searchCacheMap.set(newLiveFile.path, { frontmatter: { tags: ["elektrodynamik"] } });
+    vaultListeners.rename(newLiveFile, oldLivePath);
+
+    const liveRenamedHit = await cores.searchVault(
+        { app: liveSearchApp },
+        { query: "Faradaysches", skipPrompt: true }
+    );
+    assert(liveRenamedHit.results.length >= 1 && liveRenamedHit.results[0].note.p === "Physik/Faradaysches Induktionsgesetz.md", "Renamed note must be found under new path immediately");
+    assert(!liveRenamedHit.results.some(r => r.note.p === oldLivePath), "Old path before rename must never appear in results");
+
+    // Delete the live note and verify instant removal
+    searchFileMap.delete(newLiveFile.path);
+    vaultListeners.delete({ path: newLiveFile.path });
+    const liveDeletedRes = await cores.searchVault(
+        { app: liveSearchApp },
+        { query: "Faradaysches", skipPrompt: true }
+    );
+    assert(!liveDeletedRes.results.some(r => r.note.p === "Physik/Faradaysches Induktionsgesetz.md"), "Deleted note must disappear from search results immediately");
 
     plugin.onunload();
     console.log("ACADEMIC_WORK_PLUGIN_TESTS_PASSED", {

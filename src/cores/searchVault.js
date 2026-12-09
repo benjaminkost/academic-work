@@ -13,7 +13,10 @@
 
 const IGNORED_LATEX_CMDS = new Set([
     "left", "right", "bigl", "bigr", "Bigl", "Bigr", "big", "Big",
-    "mathrm", "text", "mathbf", "mathit", "mathsf", "mathcal", "operatorname",
+    "mathrm", "text", "textbf", "textit", "mathbf", "mathit", "mathsf", "mathcal",
+    "mathscr", "mathfrak", "mathbb", "boldsymbol", "bm", "vv",
+    "vec", "overrightarrow", "overleftarrow", "underline", "overline", "hat", "bar", "tilde",
+    "operatorname",
     "quad", "qquad", "displaystyle", "textstyle", "scriptstyle",
     "begin", "end", "align", "aligned", "array", "matrix",
     "underbrace", "overbrace", "color", "textcolor", "boxed",
@@ -33,28 +36,148 @@ const GERMAN_STOPWORDS = new Set([
     "welches", "wann", "warum", "wieso", "woher", "gibt", "zeigen", "zeigt", "erklärt", "erklaert"
 ]);
 
+// Core folded German academic & STEM morphemes for reliable compound word splitting (Komposita-Zerlegung)
+const ACADEMIC_GERMAN_MORPHEMES = new Set([
+    "feld", "magnet", "elektr", "elektro", "ladung", "dichte", "fluss", "strom", "spannung",
+    "widerstand", "leit", "leiter", "leitwert", "schleife", "spule", "kondensator", "kapazitaet",
+    "indukt", "induktion", "induktivitaet", "welle", "wellen", "schwingung", "frequenz", "spektrum",
+    "fourier", "laplace", "transformation", "integral", "ableitung", "differential", "gleichung",
+    "vektor", "skalar", "tensor", "potential", "rotation", "divergenz", "gradient", "kraft",
+    "energie", "leistung", "arbeit", "impuls", "dreh", "moment", "masse", "teilchen", "elektron",
+    "elektronen", "loch", "loecher", "phonon", "phononen", "photon", "halbleiter", "dotier",
+    "dotierung", "band", "baender", "gitter", "kristall", "optisch", "akustisch", "zweig", "kette",
+    "grenz", "grenze", "flaeche", "flaechen", "raum", "linie", "linien", "punkt", "volumen",
+    "rand", "bedingung", "bedingungen", "uebergang", "satz", "gesetz", "regel", "formel",
+    "funktion", "funktionen", "reihe", "reihen", "folge", "folgen", "grenzwert", "konvergenz",
+    "matrix", "matrizen", "eigen", "wert", "werte", "wahrscheinlichkeit", "verteilung",
+    "erwartung", "varianz", "kovarianz", "stochastisch", "signal", "signale", "filter", "system",
+    "systeme", "zeit", "bereich", "phase", "phasen", "amplitude", "winkel", "koordinate",
+    "koordinaten", "zylinder", "kugel", "ebene", "achse", "symmetrie", "staerke", "polarisation",
+    "verschiebung", "permeabilitaet", "permittivitaet", "suszeptibilitaet", "leitfaehigkeit",
+    "geschwindigkeit", "beschleunigung", "druck", "temperatur", "waerme", "entropie", "zustand",
+    "zustaende", "quanten", "spin", "fermi", "bose", "boltzmann", "gauss", "stokes", "maxwell",
+    "coulomb", "ampere", "faraday", "lorentz", "biot", "savart", "helmholtz", "poisson", "dirac",
+    "heaviside", "faltung", "korrelation", "abtast", "abtastung", "nyquist", "bandbreite",
+    "daempfung", "resonanz", "impedanz", "admittanz", "blind", "wirk", "schein", "netzwerk",
+    "quelle", "senke", "wirbel", "dipol", "multipol", "monopol", "kern", "atom", "bindung"
+]);
+
 function stripTimestampPrefix(title) {
     if (!title || typeof title !== "string") return "";
     return title.replace(/^\d{8,14}\s*-\s*/, "").trim();
+}
+
+/**
+ * Normalizes vector-calculus operators (\nabla \times <-> rot/curl, \nabla \cdot <-> div,
+ * \operatorname{grad} <-> \nabla, \nabla^2 <-> \Delta) and time/partial derivative notations
+ * (\dot{x} <-> dx/dt, \ddot{x} <-> d^2x/dt^2, \partial_t x <-> \partial x/\partial t)
+ * BEFORE style-wrapper stripping so differential operators are never conflated or lost.
+ */
+function normalizeMathOperatorsAndDerivatives(rawStr) {
+    if (!rawStr) return "";
+    let s = rawStr;
+
+    // 1. Expand \ddot{...} -> d^2(...)/dt^2 and \dot{...} -> d(...)/dt
+    const expandTimeDots = (input, cmd, order) => {
+        let out = input;
+        const re = new RegExp(`\\\\${cmd}\\b`);
+        let guard = 0;
+        while (guard++ < 20) {
+            const m = re.exec(out);
+            if (!m) break;
+            let idx = m.index + m[0].length;
+            while (idx < out.length && /\s/.test(out[idx])) idx++;
+            let inner = "";
+            let endIdx = idx;
+            if (out[idx] === "{") {
+                const grp = readBalancedBraceGroup(out, idx);
+                if (!grp) break;
+                inner = grp.content.trim();
+                endIdx = grp.endIdx;
+            } else if (idx < out.length) {
+                const tokM = out.slice(idx).match(/^(\\[a-zA-Z]+|[a-zA-Z0-9])/);
+                if (!tokM) break;
+                inner = tokM[1];
+                endIdx = idx + tokM[1].length;
+            } else {
+                break;
+            }
+            const repl = order === 2 ? `(d^2${inner}/dt^2)` : `(d${inner}/dt)`;
+            out = out.slice(0, m.index) + repl + out.slice(endIdx);
+        }
+        return out;
+    };
+    s = expandTimeDots(s, "ddot", 2);
+    s = expandTimeDots(s, "dot", 1);
+
+    // 2. Convert TeX {a \over b} to \frac{a}{b}
+    s = s.replace(/\{([^{}]+?)\\over\b([^{}]+?)\}/g, "\\frac{$1}{$2}");
+
+    // 3. Unify differential d: \mathrm{d}x, \text{d}x, \operatorname{d}x -> dx
+    s = s.replace(/\\(?:mathrm|text|operatorname)\s*\{\s*d\s*\}\s*(?=[a-zA-Z\\])/g, "d");
+
+    // 4. Normalize vector calculus operators BEFORE generic wrapper stripping & \cdot/\times removal
+    // Laplace: \nabla^2 or \nabla^{2} or \Delta (when followed by operand/space/paren)
+    s = s.replace(/(?:\\nabla|∇)\s*\^\s*(?:\{\s*2\s*\}|2)/g, " \\opLaplace ");
+    s = s.replace(/\\Delta\b(?=\s*(?:[\(\[\{\\a-zA-Z]))/g, " \\opLaplace ");
+
+    // Curl / Rotation: \nabla \times, \nabla \wedge, \operatorname{rot}, \mathrm{rot}, \text{rot}, \rot, rot(...)
+    s = s.replace(/(?:\\nabla|∇)\s*(?:\\times|\\wedge|×)/g, " \\opRot ");
+    s = s.replace(/\\(?:operatorname|mathrm|text|textbf|mathbf)\s*\{\s*(?:rot|curl)\s*\}/gi, " \\opRot ");
+    s = s.replace(/\\(?:rot|curl)\b/gi, " \\opRot ");
+    s = s.replace(/\b(?:rot|curl)\b(?=\s*(?:\(|\\(?:vec|mathbf|boldsymbol|bm|underline|hat|left)|[A-Za-z]))/g, " \\opRot ");
+
+    // Divergence: \nabla \cdot, \operatorname{div}, \mathrm{div}, \text{div}, div(...)
+    s = s.replace(/(?:\\nabla|∇)\s*(?:\\cdot|·)/g, " \\opDiv ");
+    s = s.replace(/\\(?:operatorname|mathrm|text|textbf|mathbf)\s*\{\s*div\s*\}/gi, " \\opDiv ");
+    s = s.replace(/\bdiv\b(?=\s*(?:\(|\\(?:vec|mathbf|boldsymbol|bm|underline|hat|left)|[A-Za-z]))/g, " \\opDiv ");
+
+    // Gradient: \operatorname{grad}, \mathrm{grad}, \text{grad}, grad(...) -> \nabla
+    s = s.replace(/\\(?:operatorname|mathrm|text|textbf|mathbf)\s*\{\s*grad\s*\}/gi, " \\nabla ");
+    s = s.replace(/\\grad\b/gi, " \\nabla ");
+    s = s.replace(/\bgrad\b(?=\s*(?:\(|\\|[A-Za-z]))/g, " \\nabla ");
+
+    // 5. Operator-form derivatives:
+    // \frac{\partial}{\partial x} f -> \frac{\partial f}{\partial x}
+    s = s.replace(
+        /\\(?:d|t|c)?frac\s*\{\s*\\partial\s*\}\s*\{\s*\\partial\s*([a-zA-Z0-9\\]+)\s*\}\s*(\\[a-zA-Z]+\s*\{[^{}]+\}|\\[a-zA-Z]+|[a-zA-Z0-9]+)/g,
+        "\\frac{\\partial $2}{\\partial $1}"
+    );
+    // \frac{d}{dt} f -> \frac{df}{dt}
+    s = s.replace(
+        /\\(?:d|t|c)?frac\s*\{\s*d\s*\}\s*\{\s*d\s*([a-zA-Z0-9\\]+)\s*\}\s*(\\[a-zA-Z]+\s*\{[^{}]+\}|\\[a-zA-Z]+|[a-zA-Z0-9]+)/g,
+        "\\frac{d $2}{d $1}"
+    );
+    // Shorthand partial derivative \partial_t B or \partial_{t} \vec{B} -> \frac{\partial B}{\partial t}
+    s = s.replace(
+        /\\partial_\{?\s*([a-zA-Z0-9])\s*\}?\s*(\\(?:vec|mathbf|boldsymbol|bm|underline|hat)\s*\{[^{}]+\}|\\[a-zA-Z]+|[a-zA-Z])/g,
+        "\\frac{\\partial $2}{\\partial $1}"
+    );
+
+    return s;
 }
 
 function extractStructuralMathTokens(text) {
     const tokens = [];
     if (!text || typeof text !== "string") return tokens;
 
-    let norm = text;
+    let norm = normalizeMathOperatorsAndDerivatives(text);
     norm = norm.replace(/\\(?:left|right|bigl|bigr|Bigl|Bigr)\b/g, "");
     norm = norm.replace(/e\^\{(\s*-?\s*)j/g, "e^{$1i");
     norm = norm.replace(/\bd\\tau\b/g, "dt");
     norm = norm.replace(/2\s*\\pi\s*f\b/g, "\\omega");
 
+    if (/\\opRot\b/.test(norm)) tokens.push("STRUCT:VEC_ROT");
+    if (/\\opDiv\b/.test(norm)) tokens.push("STRUCT:VEC_DIV");
+    if (/\\opLaplace\b/.test(norm)) tokens.push("STRUCT:VEC_LAPLACE");
+    if (/\\oii?nt\b|[∮∯∰]/.test(norm)) tokens.push("STRUCT:CLOSED_INT");
     if (/\\int_\{?\s*-\\infty\s*\}?\^\{?\s*\\infty\s*\}?|\\int_\{?\s*\\mathbb\{R\}\s*\}?/.test(norm)) {
         tokens.push("STRUCT:INT_INF");
     }
-    if (/\\int[\s\S]{1,80}\\int/.test(norm)) {
+    if (/\\ii+nt\b|\\oii+nt\b|\\int[\s\S]{1,80}\\int/.test(norm)) {
         tokens.push("STRUCT:DBL_INT");
     }
-    if (/\\int/.test(norm)) {
+    if (/\\o?i*nt\b|[∫∬∭∮]/.test(norm)) {
         tokens.push("STRUCT:INTEGRAL");
     }
     if (/e\^\{\s*-\s*i\s*(?:\\omega|k\s*\\omega|\d)/.test(norm)) {
@@ -115,7 +238,7 @@ function extractStructuralMathTokens(text) {
         }
     }
 
-    const symRegex = /\b([a-zA-Z])_\{?([a-zA-Z0-9,]{1,6})\}?/g;
+    const symRegex = /\b([a-zA-Z])_\{?([a-zA-Z0-9,]{1,10})\}?/g;
     while ((m = symRegex.exec(norm)) !== null) {
         const baseSym = m[1].toLowerCase();
         const subSym = m[2].toLowerCase().replace(/[^a-z0-9]/g, "");
@@ -125,7 +248,7 @@ function extractStructuralMathTokens(text) {
         }
     }
 
-    const opRegex = /(\\int|\\sum|\\prod|\\frac|\\partial|\\delta|\\sqrt|\\lim|\\infty|\\omega|\\pi|\\cap|\\cup|\\leq|\\geq|=|\+|-)/g;
+    const opRegex = /(\\opRot|\\opDiv|\\opLaplace|\\oint|\\iint|\\int|\\sum|\\prod|\\frac|\\partial|\\delta|\\sqrt|\\lim|\\infty|\\omega|\\pi|\\cap|\\cup|\\leq|\\geq|=|\+|-)/g;
     const opSkeleton = [];
     while ((m = opRegex.exec(norm)) !== null) {
         opSkeleton.push(m[1]);
@@ -142,6 +265,181 @@ function extractStructuralMathTokens(text) {
     return tokens;
 }
 
+function foldGermanText(str, loose = false) {
+    if (!str) return "";
+    let s = String(str)
+        .toLowerCase()
+        .replace(/ä/g, "ae")
+        .replace(/ö/g, "oe")
+        .replace(/ü/g, "ue")
+        .replace(/ß/g, "ss");
+    if (loose) {
+        s = s
+            .replace(/ae/g, "a")
+            .replace(/oe/g, "o")
+            .replace(/ue/g, "u")
+            .replace(/ss/g, "s");
+    }
+    return s;
+}
+
+function germanStem(word) {
+    const w = foldGermanText(word, true);
+    if (w.length <= 4) return w;
+    const suffixes = [
+        "ungen", "heiten", "keiten", "ischen", "ischer", "isches", "ische",
+        "ieren", "tionen", "ellen", "heit", "keit", "tion", "elle", "ung",
+        "ell", "ern", "ten", "en", "er", "es", "em", "e", "n", "s"
+    ];
+    for (const suf of suffixes) {
+        if (w.endsWith(suf) && w.length - suf.length >= 4) {
+            return w.slice(0, -suf.length);
+        }
+    }
+    return w;
+}
+
+const ACADEMIC_MORPHEMES_LOOSE = (() => {
+    const set = new Set();
+    for (const m of ACADEMIC_GERMAN_MORPHEMES) {
+        const folded = foldGermanText(m, true);
+        if (folded.length >= 4) {
+            set.add(folded);
+            const st = germanStem(folded);
+            if (st.length >= 4) set.add(st);
+        }
+    }
+    return set;
+})();
+
+const COMPOUND_FUGEN = ["", "s", "es", "n", "en", "er", "e"];
+const GLOBAL_COMPOUND_CACHE = new Map();
+const LEXICON_COMPOUND_CACHES = new WeakMap();
+
+function isKnownCompoundMorpheme(partFold, extraLexicon = null) {
+    if (!partFold || partFold.length < 4) return false;
+    if (ACADEMIC_MORPHEMES_LOOSE.has(partFold)) return true;
+    if (extraLexicon && extraLexicon.has(partFold)) return true;
+    const stem = germanStem(partFold);
+    if (stem.length >= 4) {
+        if (ACADEMIC_MORPHEMES_LOOSE.has(stem)) return true;
+        if (extraLexicon && extraLexicon.has(stem)) return true;
+    }
+    if (ACADEMIC_MORPHEMES_LOOSE.has(partFold + "e")) return true;
+    if (extraLexicon && extraLexicon.has(partFold + "e")) return true;
+    return false;
+}
+
+/**
+ * Splits German compound words (Komposita, e.g. "Leiterschleife" -> ["leiter", "schleife"],
+ * "Flächenladungsdichte" -> ["flache", "ladungsdichte", "ladung", "dichte"],
+ * "Magnetfeldstärke" -> ["magnet", "feldstarke", "magnetfeld", "feld", "starke"])
+ * using Fugenlaut-aware recursive splitting against built-in STEM morphemes + live vault lexicon.
+ */
+function decomposeGermanCompound(rawWord, extraLexicon = null) {
+    const w = foldGermanText(rawWord, true).replace(/[^a-z0-9-]/g, "");
+    if (w.length < 8) {
+        if (w.includes("-")) {
+            return w.split("-").filter(p => p.length >= 3);
+        }
+        return [];
+    }
+
+    if (w.includes("-")) {
+        const hyParts = w.split("-").filter(p => p.length >= 3);
+        const out = [...hyParts];
+        for (const hp of hyParts) {
+            if (hp.length >= 8) {
+                for (const sub of decomposeGermanCompound(hp, extraLexicon)) {
+                    if (!out.includes(sub)) out.push(sub);
+                }
+            }
+        }
+        return out;
+    }
+
+    let activeCache = GLOBAL_COMPOUND_CACHE;
+    if (extraLexicon && typeof extraLexicon === "object") {
+        activeCache = LEXICON_COMPOUND_CACHES.get(extraLexicon);
+        if (!activeCache) {
+            activeCache = new Map();
+            LEXICON_COMPOUND_CACHES.set(extraLexicon, activeCache);
+        }
+    }
+    if (activeCache.has(w)) {
+        return activeCache.get(w);
+    }
+
+    const deadSub = new Set();
+    const splitRecursive = (str, depth) => {
+        if (depth <= 0 || str.length < 8) return null;
+        const deadKey = `${str}:${depth}`;
+        if (deadSub.has(deadKey)) return null;
+        for (let cut = 4; cut <= str.length - 4; cut++) {
+            const left = str.slice(0, cut);
+            if (!isKnownCompoundMorpheme(left, extraLexicon)) continue;
+
+            for (const fuge of COMPOUND_FUGEN) {
+                const rStart = cut + fuge.length;
+                if (rStart > str.length - 4) continue;
+                if (fuge && str.slice(cut, rStart) !== fuge) continue;
+                // If `left + fuge` is itself a known word (e.g. "leit" + "er" = "leiter", "flach" + "e" = "flache"),
+                // let the outer `cut` advance to `cut + fuge.length` so the full word "leiter" / "flache" is preserved!
+                if (fuge && (ACADEMIC_MORPHEMES_LOOSE.has(left + fuge) || (extraLexicon && extraLexicon.has(left + fuge)))) {
+                    continue;
+                }
+                const right = str.slice(rStart);
+
+                if (isKnownCompoundMorpheme(right, extraLexicon)) {
+                    // Check if `right` itself is a 2-part compound so 3-part compounds yield all sub-parts
+                    const deeper = (depth > 1 && right.length >= 8) ? splitRecursive(right, depth - 1) : null;
+                    if (deeper) {
+                        return {
+                            atoms: [left, ...deeper.atoms],
+                            subCompounds: [right, `${left}${fuge}${deeper.atoms[0]}`, ...deeper.subCompounds]
+                        };
+                    }
+                    return { atoms: [left, right], subCompounds: [] };
+                }
+
+                if (right.length >= 8 && depth > 1) {
+                    const deeper = splitRecursive(right, depth - 1);
+                    if (deeper) {
+                        return {
+                            atoms: [left, ...deeper.atoms],
+                            subCompounds: [right, `${left}${fuge}${deeper.atoms[0]}`, ...deeper.subCompounds]
+                        };
+                    }
+                }
+            }
+        }
+        deadSub.add(deadKey);
+        return null;
+    };
+
+    // depth=2 splits up to 3-part compounds (A + (B + C)) cleanly without exponential 4-way backtracking
+    const res = splitRecursive(w, 2);
+    let parts = [];
+    if (res) {
+        const seen = new Set([w]);
+        for (const item of [...res.atoms, ...res.subCompounds]) {
+            if (item && item.length >= 4 && !seen.has(item)) {
+                seen.add(item);
+                parts.push(item);
+            }
+            const st = germanStem(item);
+            if (st && st.length >= 4 && !seen.has(st)) {
+                seen.add(st);
+                parts.push(st);
+            }
+        }
+    }
+
+    if (activeCache.size > 20000) activeCache.clear();
+    activeCache.set(w, parts);
+    return parts;
+}
+
 function tokenizeTextAndMath(text, isTitleOrAlias = false) {
     const counts = new Map();
     if (!text || typeof text !== "string") return counts;
@@ -152,7 +450,7 @@ function tokenizeTextAndMath(text, isTitleOrAlias = false) {
 
     const weightMult = isTitleOrAlias ? 2.5 : 1.0;
 
-    if (/[\\$^_={}()|<>]/.test(text)) {
+    if (/[\\$^_={}()|<>∇∫∮∑]/.test(text)) {
         const mathTokens = extractStructuralMathTokens(text);
         for (const mt of mathTokens) {
             addCount(mt, 1.8 * weightMult);
@@ -168,6 +466,13 @@ function tokenizeTextAndMath(text, isTitleOrAlias = false) {
             continue;
         }
         addCount(`W:${w}`, 1.0 * weightMult);
+
+        if (w.length >= 8) {
+            const compParts = decomposeGermanCompound(w);
+            for (const cp of compParts) {
+                addCount(`W:${cp}`, 0.58 * weightMult);
+            }
+        }
 
         if (prevWord !== null) {
             addCount(`BG:${prevWord}_${w}`, 0.8 * weightMult);
@@ -213,8 +518,8 @@ function convertLatexFracsToSlash(str) {
     if (!str || !str.includes("frac")) return str || "";
     let s = str;
     let guard = 0;
-    const fracRe = /\\(?:d|t)?frac\b/;
-    while (guard++ < 25) {
+    const fracRe = /\\(?:d|t|c)?frac\b/;
+    while (guard++ < 30) {
         const m = fracRe.exec(s);
         if (!m) break;
         let idx = m.index + m[0].length;
@@ -229,7 +534,9 @@ function convertLatexFracsToSlash(str) {
         const num = convertLatexFracsToSlash(numGrp.content.trim());
         const den = convertLatexFracsToSlash(denGrp.content.trim());
         const numWrapped = /[+-]/.test(num) ? `(${num})` : num;
-        const denWrapped = /[+-/*\s]/.test(den) && !/^[\\a-zA-Z0-9_^]+$/.test(den) ? `(${den})` : den;
+        const denWrapped = (/[+-/*\s]/.test(den) && !/^(?:\\[a-zA-Z]+|[a-zA-Z0-9])(?:_[a-zA-Z0-9]+|\^[a-zA-Z0-9]+)*$/.test(den))
+            ? `(${den})`
+            : den;
         s = s.slice(0, m.index) + `${numWrapped}/${denWrapped}` + s.slice(denGrp.endIdx);
     }
     return s;
@@ -239,8 +546,8 @@ function stripLatexStyleWrappers(str) {
     if (!str) return "";
     let s = str;
     let guard = 0;
-    const wrapRe = /\\(?:vec|mathbf|boldsymbol|mathrm|text|mathit|mathsf|hat|bar|overline|underline|tilde|dot|ddot|check|operatorname)\b/;
-    while (guard++ < 40) {
+    const wrapRe = /\\(?:vec|overrightarrow|overleftarrow|vv|mathbf|boldsymbol|bm|mathrm|text|textbf|textit|mathit|mathsf|mathcal|mathscr|mathfrak|mathbb|hat|bar|overline|underline|tilde|check|operatorname)\b/;
+    while (guard++ < 50) {
         const m = wrapRe.exec(s);
         if (!m) break;
         let idx = m.index + m[0].length;
@@ -256,85 +563,219 @@ function stripLatexStyleWrappers(str) {
     return s;
 }
 
-function canonicalizeFormula(raw) {
+function canonicalizeFormula(raw, opts = {}) {
     if (!raw || typeof raw !== "string") return "";
     let s = raw.trim();
     s = s.replace(/^\$\$?|\$\$?$/g, "").trim();
     s = s.replace(/^\{\}|\{\}$/g, "").trim();
-    s = s.replace(/\\(?:left|right|bigl|bigr|Bigl|Bigr|displaystyle|textstyle|quad|qquad|,|;|!)\b/g, "");
+    s = s.replace(/\\(?:left|right|bigl|bigr|Bigl|Bigr|big|Big|displaystyle|textstyle|scriptstyle|quad|qquad|limits|nolimits)\b/g, "");
     s = s.replace(/\\[,;!]/g, "");
 
+    // 1. Normalize differential & vector calculus operators first (\nabla\times <-> rot, \dot{x} <-> dx/dt, ...)
+    s = normalizeMathOperatorsAndDerivatives(s);
+
+    // 2. Unwrap vector/bold/font style wrappers (\vec{B} = \mathbf{B} = \underline{B} = B)
     s = stripLatexStyleWrappers(s);
+
+    // 3. Convert fractions (\frac, \dfrac, \tfrac, \cfrac) to canonical slash notation
     s = convertLatexFracsToSlash(s);
 
+    // 4. Normalize Greek variants, Unicode symbols & relational operators
     s = s
         .replace(/\\varepsilon\b/g, "\\epsilon")
         .replace(/\\varphi\b/g, "\\phi")
         .replace(/\\vartheta\b/g, "\\theta")
         .replace(/\\varrho\b/g, "\\rho")
-        .replace(/ε/g, "\\epsilon")
-        .replace(/ω/g, "\\omega")
-        .replace(/Ω/g, "\\omega")
+        .replace(/\\varsigma\b/g, "\\sigma")
+        .replace(/\\varkappa\b/g, "\\kappa")
+        .replace(/[εϵ]/g, "\\epsilon")
+        .replace(/[ωΩ]/g, "\\omega")
         .replace(/π/g, "\\pi")
         .replace(/μ/g, "\\mu")
-        .replace(/φ/g, "\\phi")
-        .replace(/ρ/g, "\\rho")
-        .replace(/σ/g, "\\sigma")
+        .replace(/[φϕ]/g, "\\phi")
+        .replace(/[θϑ]/g, "\\theta")
+        .replace(/[ρϱ]/g, "\\rho")
+        .replace(/[σς]/g, "\\sigma")
         .replace(/∇/g, "\\nabla")
+        .replace(/[∮∯∰]/g, "\\oint")
+        .replace(/∭/g, "\\iiint")
+        .replace(/∬/g, "\\iint")
         .replace(/∫/g, "\\int")
         .replace(/∑/g, "\\sum")
+        .replace(/∏/g, "\\prod")
         .replace(/∞/g, "\\infty")
-        .replace(/·|×/g, "");
+        .replace(/partial/g, (m, off, full) => (off > 0 && full[off - 1] === "\\" ? "partial" : m))
+        .replace(/∂/g, "\\partial")
+        .replace(/\\(?:leq|le)\b|≤/g, "<=")
+        .replace(/\\(?:geq|ge)\b|≥/g, ">=")
+        .replace(/\\(?:neq|ne)\b|≠/g, "!=")
+        .replace(/\\approx\b|≈/g, "~=")
+        .replace(/\\(?:implies|Rightarrow)\b|⇒/g, "=>")
+        .replace(/\\(?:iff|Leftrightarrow)\b|⇔/g, "<=>");
 
-    s = s.replace(/\^\{([A-Za-z0-9+-]{1,3})\}/g, "^$1");
-    s = s.replace(/_\{([A-Za-z0-9,]{1,3})\}/g, "_$1");
-    s = s.replace(/\\sqrt\{([^}]+)\}/g, "sqrt($1)");
+    if (opts.unifyIntegrals) {
+        s = s.replace(/\\(?:oii+nt|oint|ii+nt)\b/g, "\\int");
+    }
 
-    s = s.replace(/e\^\{?(\s*-?\s*)j/g, "e^{$1i");
+    // 5. Normalize braces around 1-char subscripts/superscripts (_{0} -> _0, ^{2} -> ^2) while keeping braces on 2+ char labels (_{max}) so `_0i` never merges!
+    s = s.replace(/\^\{\s*([A-Za-z0-9])\s*\}/g, "^$1");
+    s = s.replace(/_\{\s*([A-Za-z0-9])\s*\}/g, "_$1");
+    s = s.replace(/\^\{\s*([A-Za-z0-9+-]{2,12})\s*\}/g, "^{$1}");
+    s = s.replace(/_\{\s*([A-Za-z0-9,+-]{2,12})\s*\}/g, "_{$1}");
+
+    // 6. Canonicalize subscript/superscript ordering: x^2_i -> x_i^2, x^{2}_{max} -> x_{max}^2
+    s = s.replace(
+        /(\\[a-zA-Z]+|[A-Za-z0-9)\]])\^(\{[^{}]+\}|[A-Za-z0-9])_(?:\{([^{}]+)\}|([A-Za-z0-9]))/g,
+        (_full, base, sup, subBraced, subPlain) => {
+            const cleanSub = (subBraced !== undefined ? subBraced : subPlain).trim();
+            const subToken = cleanSub.length === 1 ? `_${cleanSub}` : `_{${cleanSub}}`;
+            return `${base}${subToken}^${sup}`;
+        }
+    );
+
+    // 7. Normalize negative powers x^{-1} -> 1/x (standalone) or *x^{-n} -> /x^n
+    s = s.replace(/\\sqrt\s*\{([^{}]+)\}/g, "sqrt($1)");
+    s = s.replace(/e\^\{?(\s*-?\s*)j\b/g, "e^{$1i");
     s = s.replace(/\bd\\tau\b/g, "dt");
     s = s.replace(/\b\\tau\b/g, "t");
     s = s.replace(/2\s*\\pi\s*f\b/g, "\\omega");
-    s = s.replace(/\\cdot|\\times|\*/g, "");
+
+    // Preserve vector cross product (\times / ×) as \times; turn scalar dot product (\cdot / · / *) into space first
+    // so `\omega \cdot t` and `\omega t` both preserve the command boundary `\omega·t` instead of gluing into `\omegat`!
+    s = s.replace(/×/g, " \\times ");
+    s = s.replace(/\\cdot\b|·|\*/g, " ");
+    s = s.replace(/(\\[a-zA-Z]+)\s+(?=[a-zA-Z])/g, "$1·");
     s = s.replace(/\s+/g, "");
-    s = s.replace(/\(([a-zA-Z0-9_\\]+)\)\//g, "$1/").replace(/\/\(([a-zA-Z0-9_\\]+)\)/g, "/$1");
+
+    // Convert multiplicative inverse factors: A B^{-1} -> A/B, A B^{-2} -> A/B^2, standalone B^{-1} -> 1/B
+    s = s.replace(
+        /(^|[=+(])(\\[a-zA-Z]+(?:_[a-zA-Z0-9]+)?|[a-zA-Z0-9]+(?:_[a-zA-Z0-9]+)?)\^(?:\{-1\}|-1)(?=$|[=+)\/-])/g,
+        "$11/$2"
+    );
+    s = s.replace(
+        /(^|[=+(])(\\[a-zA-Z]+(?:_[a-zA-Z0-9]+)?|[a-zA-Z0-9]+(?:_[a-zA-Z0-9]+)?)\^(?:\{-([2-9])\}|-([2-9]))(?=$|[=+)\/-])/g,
+        (_m, pfx, sym, n1, n2) => `${pfx}1/${sym}^${n1 || n2}`
+    );
+    s = s.replace(
+        /([a-zA-Z0-9)\]])(\\[a-zA-Z]+(?:_[a-zA-Z0-9]+)?|[a-zA-Z](?:_[a-zA-Z0-9]+)?)\^(?:\{-1\}|-1)/g,
+        "$1/$2"
+    );
+
+    s = s.replace(/\(([a-zA-Z0-9_\\^]+)\)\//g, "$1/").replace(/\/\(([a-zA-Z0-9_\\^]+)\)/g, "/$1");
+    // Unwrap redundant parentheses around simple fractions like (dq/dt)=i or -(d\phi/dt) unless preceded by / or ^
+    s = s.replace(/(^|[=+<>~(-])\(([a-zA-Z0-9_\\^]+\/[a-zA-Z0-9_\\^]+)\)(?=$|[=+<>~)+-])/g, "$1$2");
+    // Unwrap redundant outer parentheses around clean expressions: (dq/dt) -> dq/dt
+    while (/^\([a-zA-Z0-9_\\^/*]+\)$/.test(s)) {
+        s = s.slice(1, -1);
+    }
     return s.toLowerCase();
 }
 
-function computeFormulaSimilarity(query, noteMeta) {
-    const formulas = [];
-    if (Array.isArray(noteMeta.af) && noteMeta.af.length > 0) {
-        formulas.push(...noteMeta.af);
-    } else if (noteMeta.f) {
-        formulas.push(noteMeta.f);
+/**
+ * Extracts order-independent mathematical atoms (operators, Greek symbols, subscripted variables,
+ * exponents, fractions) from a canonicalized formula so reordered products/sums like
+ * `\frac{\mu_0 I}{4\pi r}` and `\frac{\mu_0}{4\pi} \frac{I}{r}` achieve high similarity.
+ */
+function extractFormulaAtoms(canonStr) {
+    if (!canonStr) return [];
+    const atoms = [];
+    const re = /\\[a-z]+(?:_(?:\{[a-z0-9,+-]+\}|[a-z0-9]))?|[a-z](?:_(?:\{[a-z0-9,+-]+\}|[a-z0-9]))|\^(?:\{[a-z0-9+-]+\}|[a-z0-9])|sqrt|[0-9]+|[a-z]|[\/=<>~]/g;
+    let m;
+    while ((m = re.exec(canonStr)) !== null) {
+        atoms.push(m[0]);
     }
-    if (formulas.length === 0) return { score: 0, matchedFormula: "" };
+    return atoms;
+}
 
+function prepareFormulaCacheEntries(rawFormulas) {
+    const out = [];
+    for (const raw of rawFormulas) {
+        const canon = canonicalizeFormula(raw);
+        if (!canon) continue;
+        const relaxed = canonicalizeFormula(raw, { unifyIntegrals: true });
+        const grams = new Set();
+        for (let i = 0; i <= canon.length - 3; i++) {
+            grams.add(canon.slice(i, i + 3));
+        }
+        const sides = canon.split("=").filter(Boolean);
+        const relaxedSides = relaxed.split("=").filter(Boolean);
+        const buildAtomEntry = (expr) => {
+            const list = extractFormulaAtoms(expr);
+            const counts = new Map();
+            for (const a of list) counts.set(a, (counts.get(a) || 0) + 1);
+            return { len: list.length, counts };
+        };
+        const atomCandidates = [buildAtomEntry(relaxed)];
+        if (relaxedSides.length >= 2) {
+            for (const rs of relaxedSides) atomCandidates.push(buildAtomEntry(rs));
+        }
+        out.push({
+            raw,
+            canon,
+            relaxed,
+            sides,
+            relaxedSides,
+            grams,
+            atomCandidates
+        });
+    }
+    return out;
+}
+
+function prepareQueryFormulaSpec(query) {
     const qCanon = canonicalizeFormula(query);
-    if (qCanon.length < 3) return { score: 0, matchedFormula: formulas[0] || "" };
-
+    if (qCanon.length < 2) return null;
+    const qRelaxed = canonicalizeFormula(query, { unifyIntegrals: true });
     const qVariants = [qCanon];
     const eqParts = qCanon.split("=");
     if (eqParts.length === 2 && eqParts[0].length >= 1 && eqParts[1].length >= 1) {
         qVariants.push(`${eqParts[1]}=${eqParts[0]}`);
     }
-
     const qGrams = new Set();
     for (let i = 0; i <= qCanon.length - 3; i++) {
         qGrams.add(qCanon.slice(i, i + 3));
     }
+    const qAtoms = extractFormulaAtoms(qRelaxed);
+    const qAtomCounts = new Map();
+    for (const a of qAtoms) qAtomCounts.set(a, (qAtomCounts.get(a) || 0) + 1);
+    return { qCanon, qRelaxed, qVariants, eqParts, qGrams, qAtoms, qAtomCounts };
+}
+
+function computeFormulaSimilarity(query, noteMeta, precomputedSpec = null) {
+    let entries = noteMeta._preparedFormulas;
+    if (!entries) {
+        const formulas = [];
+        if (Array.isArray(noteMeta.af) && noteMeta.af.length > 0) {
+            formulas.push(...noteMeta.af);
+        } else if (noteMeta.f) {
+            formulas.push(noteMeta.f);
+        }
+        if (formulas.length === 0) return { score: 0, matchedFormula: "" };
+        entries = prepareFormulaCacheEntries(formulas);
+        noteMeta._preparedFormulas = entries;
+    }
+    if (entries.length === 0) return { score: 0, matchedFormula: "" };
+
+    const spec = precomputedSpec || prepareQueryFormulaSpec(query);
+    if (!spec) return { score: 0, matchedFormula: entries[0].raw || "" };
+    const { qCanon, qRelaxed, qVariants, eqParts, qGrams, qAtoms, qAtomCounts } = spec;
 
     let bestScore = 0;
-    let bestFormula = formulas[0];
+    let bestFormula = entries[0].raw;
 
-    for (const f of formulas) {
-        const fCanon = canonicalizeFormula(f);
-        if (!fCanon) continue;
+    for (const entry of entries) {
+        const { raw: f, canon: fCanon, relaxed: fRelaxed, sides: fSides, relaxedSides: fRelaxedSides, grams: fGrams, atomCandidates } = entry;
 
         if (qVariants.includes(fCanon)) {
             return { score: 1.0, matchedFormula: f };
         }
 
-        const fSides = fCanon.split("=").filter(Boolean);
+        if (fRelaxed && (fRelaxed === qRelaxed || (eqParts.length === 2 && fRelaxed === `${eqParts[1]}=${eqParts[0]}`))) {
+            bestScore = Math.max(bestScore, 0.97);
+            bestFormula = f;
+            continue;
+        }
+
         if (fSides.length >= 2) {
             if (!qCanon.includes("=") && fSides.includes(qCanon)) {
                 bestScore = Math.max(bestScore, 0.96);
@@ -348,6 +789,11 @@ function computeFormulaSimilarity(query, noteMeta) {
                     return { score: 0.99, matchedFormula: f };
                 }
             }
+            if (!qRelaxed.includes("=") && fRelaxedSides.includes(qRelaxed)) {
+                bestScore = Math.max(bestScore, 0.94);
+                bestFormula = f;
+                continue;
+            }
         }
 
         let subBoost = 0;
@@ -355,68 +801,58 @@ function computeFormulaSimilarity(query, noteMeta) {
             if (fCanon.includes(qv) || qv.includes(fCanon)) {
                 const minLen = Math.min(fCanon.length, qv.length);
                 const maxLen = Math.max(fCanon.length, qv.length);
-                subBoost = Math.max(subBoost, 0.60 + 0.38 * (minLen / Math.max(1, maxLen)));
+                subBoost = Math.max(subBoost, 0.62 + 0.36 * (minLen / Math.max(1, maxLen)));
             }
         }
+        if (subBoost === 0 && qRelaxed.length >= 3 && (fRelaxed.includes(qRelaxed) || qRelaxed.includes(fRelaxed))) {
+            const minLen = Math.min(fRelaxed.length, qRelaxed.length);
+            const maxLen = Math.max(fRelaxed.length, qRelaxed.length);
+            subBoost = Math.max(subBoost, 0.58 + 0.35 * (minLen / Math.max(1, maxLen)));
+        }
 
-        let overlap = 0;
-        if (qGrams.size > 0 && fCanon.length >= 3) {
-            const fGrams = new Set();
-            for (let i = 0; i <= fCanon.length - 3; i++) {
-                fGrams.add(fCanon.slice(i, i + 3));
-            }
+        let gramSim = 0;
+        if (qGrams.size > 0 && fGrams.size > 0) {
+            let overlap = 0;
             for (const g of qGrams) {
                 if (fGrams.has(g)) overlap++;
             }
             const unionSize = qGrams.size + fGrams.size - overlap;
             const jaccard = unionSize > 0 ? overlap / unionSize : 0;
             const containment = overlap / qGrams.size;
-            const combined = Math.max(subBoost, 0.5 * jaccard + 0.5 * containment);
-            if (combined > bestScore) {
-                bestScore = combined;
-                bestFormula = f;
+            gramSim = 0.5 * jaccard + 0.5 * containment;
+        }
+
+        let atomSim = 0;
+        if (qAtoms.length >= 2) {
+            const maxIdx = (!qRelaxed.includes("=") && atomCandidates.length > 1) ? atomCandidates.length : 1;
+            for (let cIdx = 0; cIdx < maxIdx; cIdx++) {
+                const cand = atomCandidates[cIdx];
+                if (cand.len < 2) continue;
+                let inter = 0;
+                let distinctInter = 0;
+                for (const [tok, qc] of qAtomCounts.entries()) {
+                    const fc = cand.counts.get(tok) || 0;
+                    if (fc > 0) {
+                        inter += Math.min(qc, fc);
+                        distinctInter++;
+                    }
+                }
+                const union = qAtoms.length + cand.len - inter;
+                const atomJaccard = union > 0 ? inter / union : 0;
+                const distinctContain = qAtomCounts.size > 0 ? distinctInter / qAtomCounts.size : 0;
+                const candSim = (0.50 * atomJaccard + 0.50 * distinctContain) * 0.94;
+                if (candSim > atomSim) atomSim = candSim;
             }
-        } else if (subBoost > bestScore) {
-            bestScore = subBoost;
+        }
+
+        const combined = Math.max(subBoost, gramSim, atomSim >= 0.72 ? atomSim : (0.45 * gramSim + 0.55 * atomSim));
+        if (combined > bestScore) {
+            bestScore = combined;
             bestFormula = f;
         }
     }
 
     return { score: bestScore, matchedFormula: bestFormula };
-}
-
-function foldGermanText(str, loose = false) {
-    if (!str) return "";
-    let s = String(str)
-        .toLowerCase()
-        .replace(/ä/g, "ae")
-        .replace(/ö/g, "oe")
-        .replace(/ü/g, "ue")
-        .replace(/ß/g, "ss");
-    if (loose) {
-        s = s
-            .replace(/ae/g, "a")
-            .replace(/oe/g, "o")
-            .replace(/ue/g, "u")
-            .replace(/ss/g, "s");
-    }
-    return s;
-}
-
-function germanStem(word) {
-    const w = foldGermanText(word, true);
-    if (w.length <= 4) return w;
-    const suffixes = [
-        "ungen", "heiten", "keiten", "ischen", "ischer", "isches", "ische",
-        "ieren", "tionen", "ellen", "heit", "keit", "tion", "elle", "ung",
-        "ell", "ern", "ten", "en", "er", "es", "em", "e", "n", "s"
-    ];
-    for (const suf of suffixes) {
-        if (w.endsWith(suf) && w.length - suf.length >= 4) {
-            return w.slice(0, -suf.length);
-        }
-    }
-    return w;
 }
 
 function boundedLevenshtein(a, b, maxDist = 2) {
@@ -498,7 +934,7 @@ function computeProximityBonus(matchedTerms, haystack) {
     return 0;
 }
 
-function computeLexicalScore(query, noteMeta, vocab = null, idf = null) {
+function computeLexicalScore(query, noteMeta, vocab = null, idf = null, extraLexicon = null) {
     if (!query || !noteMeta) return 0;
     const qLower = query.toLowerCase().trim();
     const qFold = foldGermanText(qLower, true);
@@ -534,6 +970,16 @@ function computeLexicalScore(query, noteMeta, vocab = null, idf = null) {
         const titleWordsFold = noteMeta._tWordsFold ?? (
             noteMeta._tWordsFold = (hayTitleFold.match(/[a-z0-9]{3,}/g) || [])
         );
+        const titleCompoundParts = noteMeta._tCompSet ?? (() => {
+            const set = new Set();
+            for (const tw of titleWordsFold) {
+                if (tw.length >= 8) {
+                    for (const cp of decomposeGermanCompound(tw, extraLexicon)) set.add(cp);
+                }
+            }
+            noteMeta._tCompSet = set;
+            return set;
+        })();
 
         const getWordWeight = (w) => {
             if (vocab && idf) {
@@ -560,6 +1006,10 @@ function computeLexicalScore(query, noteMeta, vocab = null, idf = null) {
                 titleHitWeight += w;
                 fullHitWeight += w;
                 matchedTermsInFull.push(qwFold);
+            } else if (titleCompoundParts.has(qwFold) || (qwStem.length >= 4 && titleCompoundParts.has(qwStem))) {
+                titleHitWeight += w * 0.92;
+                fullHitWeight += w * 0.92;
+                matchedTermsInFull.push(qwFold);
             } else if (qwStem.length >= 4 && hayTitleFold.includes(qwStem)) {
                 titleHitWeight += w * 0.90;
                 fullHitWeight += w * 0.90;
@@ -570,24 +1020,55 @@ function computeLexicalScore(query, noteMeta, vocab = null, idf = null) {
             } else if (qwStem.length >= 4 && hayFullFold.includes(qwStem)) {
                 fullHitWeight += w * 0.85;
                 matchedTermsInFull.push(qwStem);
-            } else if (qwFold.length >= 4 && titleWordsFold.length > 0) {
-                const maxD = qwFold.length >= 7 ? 2 : 1;
-                let bestDist = maxD + 1;
-                for (const tw of titleWordsFold) {
-                    const d = boundedLevenshtein(qwFold, tw, maxD);
-                    if (d < bestDist) bestDist = d;
-                    if (bestDist > 1 && tw.length >= qwFold.length + 4) {
-                        const dPref1 = boundedLevenshtein(qwFold, tw.slice(0, qwFold.length), 1);
-                        const dPref2 = boundedLevenshtein(qwFold, tw.slice(0, qwFold.length + 1), 1);
-                        const dPref = dPref1 < dPref2 ? dPref1 : dPref2;
-                        if (dPref < bestDist) bestDist = dPref;
+            } else {
+                // Check decompounded query word parts (e.g. query "Leiterschleife" matching note about "Leiter" + "Schleife")
+                let compMatched = false;
+                if (qwFold.length >= 8) {
+                    const qParts = decomposeGermanCompound(qwFold, extraLexicon).filter(p => p.length >= 4);
+                    if (qParts.length >= 2) {
+                        let tHits = 0;
+                        let fHits = 0;
+                        for (const qp of qParts) {
+                            if (hayTitleFold.includes(qp)) {
+                                tHits++;
+                                fHits++;
+                            } else if (hayFullFold.includes(qp)) {
+                                fHits++;
+                            }
+                        }
+                        if (fHits > 0) {
+                            const fracF = Math.min(1, fHits / Math.min(2, qParts.length));
+                            const fracT = Math.min(1, tHits / Math.min(2, qParts.length));
+                            titleHitWeight += w * 0.76 * fracT;
+                            fullHitWeight += w * 0.78 * fracF;
+                            compMatched = true;
+                        }
                     }
-                    if (bestDist === 1) break;
                 }
-                if (bestDist <= maxD) {
-                    const fuzzyFactor = bestDist === 1 ? 0.84 : 0.68;
-                    titleHitWeight += w * fuzzyFactor;
-                    fullHitWeight += w * fuzzyFactor;
+
+                if (!compMatched && qwFold.length >= 5 && titleWordsFold.length > 0) {
+                    const maxD = qwFold.length >= 7 ? 2 : 1;
+                    let bestDist = maxD + 1;
+                    for (const tw of titleWordsFold) {
+                        // Guard against short-word false collisions like "biot" -> "boot": require matching initial letter (or swapped first 2 letters)
+                        if (tw[0] !== qwFold[0] && !(tw.length >= 2 && qwFold.length >= 2 && tw[0] === qwFold[1] && tw[1] === qwFold[0])) {
+                            continue;
+                        }
+                        const d = boundedLevenshtein(qwFold, tw, maxD);
+                        if (d < bestDist) bestDist = d;
+                        if (bestDist > 1 && tw.length >= qwFold.length + 4) {
+                            const dPref1 = boundedLevenshtein(qwFold, tw.slice(0, qwFold.length), 1);
+                            const dPref2 = boundedLevenshtein(qwFold, tw.slice(0, qwFold.length + 1), 1);
+                            const dPref = dPref1 < dPref2 ? dPref1 : dPref2;
+                            if (dPref < bestDist) bestDist = dPref;
+                        }
+                        if (bestDist === 1) break;
+                    }
+                    if (bestDist <= maxD) {
+                        const fuzzyFactor = bestDist === 1 ? 0.80 : 0.64;
+                        titleHitWeight += w * fuzzyFactor;
+                        fullHitWeight += w * fuzzyFactor;
+                    }
                 }
             }
         }
@@ -610,6 +1091,12 @@ function computeLexicalScore(query, noteMeta, vocab = null, idf = null) {
                 })
             ) {
                 matchedTitleWordWeight += twWeight;
+            } else if (twFold.length >= 8) {
+                const twParts = decomposeGermanCompound(twFold, extraLexicon);
+                const hitCount = twParts.filter(p => qFold.includes(p)).length;
+                if (hitCount > 0) {
+                    matchedTitleWordWeight += twWeight * Math.min(0.88, 0.52 * hitCount);
+                }
             }
         }
 
@@ -663,7 +1150,74 @@ function computeBacklinkGraphScores(app) {
 }
 
 /**
- * Extracts formulas (`$$...$$` and `$...$`) and heading-segmented chunks from raw Markdown content.
+ * Extracts a clean, math-safe snippet centered around the first matched query term in `rawText`
+ * without slicing inline `$...$` or `$$...$$` formulas in half.
+ */
+function extractMatchCenteredSnippet(rawText, queryWords = [], maxLen = 115) {
+    const clean = String(rawText || "").replace(/\s+/g, " ").trim();
+    if (!clean) return "";
+    if (clean.length <= maxLen || !Array.isArray(queryWords) || queryWords.length === 0) {
+        return clean.slice(0, maxLen);
+    }
+
+    const folded = foldGermanText(clean, true);
+    let hitPos = -1;
+    for (const qw of queryWords) {
+        const needle = typeof qw === "string" ? foldGermanText(qw, true) : (qw.fold || qw.stem || "");
+        if (!needle || needle.length < 3) continue;
+        const idx = folded.indexOf(needle);
+        if (idx !== -1 && (hitPos === -1 || idx < hitPos)) {
+            hitPos = idx;
+        }
+    }
+    if (hitPos <= 30) {
+        return clean.slice(0, maxLen);
+    }
+
+    // Approximate character offset in original string
+    const ratio = clean.length / Math.max(1, folded.length);
+    let start = Math.max(0, Math.round(hitPos * ratio) - 28);
+    // Snap backward to whitespace and avoid starting mid-$...$ math span
+    const spaceBefore = clean.lastIndexOf(" ", start);
+    if (spaceBefore >= start - 18 && spaceBefore > 0) {
+        start = spaceBefore + 1;
+    }
+
+    // Count unescaped `$` before `start`; if odd, back up to the opening `$`
+    let dollarCount = 0;
+    let lastDollarIdx = -1;
+    for (let i = 0; i < start; i++) {
+        if (clean[i] === "$" && (i === 0 || clean[i - 1] !== "\\")) {
+            dollarCount++;
+            lastDollarIdx = i;
+        }
+    }
+    if (dollarCount % 2 === 1 && lastDollarIdx !== -1 && start - lastDollarIdx <= 60) {
+        start = lastDollarIdx;
+    }
+
+    let end = Math.min(clean.length, start + maxLen);
+    // Avoid cutting inside an open inline `$...$` span at the end
+    let innerDollars = 0;
+    for (let i = start; i < end; i++) {
+        if (clean[i] === "$" && (i === 0 || clean[i - 1] !== "\\")) innerDollars++;
+    }
+    if (innerDollars % 2 === 1) {
+        const closingDollar = clean.indexOf("$", end);
+        if (closingDollar !== -1 && closingDollar - end <= 45) {
+            end = closingDollar + 1;
+        }
+    }
+
+    const prefix = start > 0 ? "… " : "";
+    const suffix = end < clean.length ? " …" : "";
+    return `${prefix}${clean.slice(start, end).trim()}${suffix}`;
+}
+
+/**
+ * Extracts formulas (`$$...$$` and `$...$`) and heading/paragraph-segmented chunks from raw Markdown content.
+ * Preserves full section text (splitting extra-long sections at paragraph breaks with exact line numbers)
+ * so every paragraph and formula in long lecture notes is indexed by BM25 and formula search.
  */
 function parseMarkdownIntoChunksAndFormulas(markdown, basename = "") {
     const raw = String(markdown || "").replace(/\r\n?/g, "\n");
@@ -678,6 +1232,7 @@ function parseMarkdownIntoChunksAndFormulas(markdown, basename = "") {
     let currentHeading = "";
     let currentStartLine = fmLines;
     let buf = [];
+    let bufLineOffsets = [];
     let inFence = false;
 
     const extractFormulasFromText = (txt) => {
@@ -688,7 +1243,7 @@ function parseMarkdownIntoChunksAndFormulas(markdown, basename = "") {
             const f = (m[1] !== undefined ? m[1] : m[2]).replace(/^\{\}|\{\}$/g, "").trim();
             if (f.length >= 2) {
                 found.push(f);
-                if (allFormulas.length < 30 && !allFormulas.includes(f)) {
+                if (allFormulas.length < 80 && !allFormulas.includes(f)) {
                     allFormulas.push(f);
                 }
             }
@@ -696,37 +1251,76 @@ function parseMarkdownIntoChunksAndFormulas(markdown, basename = "") {
         return found;
     };
 
-    const flush = () => {
-        const text = buf.join("\n").trim();
-        if (!text && !currentHeading) return;
-        const formulas = extractFormulasFromText(text);
-        const cleanSnippet = text
-            .replace(/```[\s\S]*?```/g, " ")
-            .replace(/!\[\[[^\]]+\]\]/g, " ")
-            .replace(/\[\[([^\]|]+)\|([^\]]+)\]\]/g, "$2")
-            .replace(/\[\[([^\]]+)\]\]/g, "$1")
-            .replace(/\s+/g, " ")
-            .trim()
-            .slice(0, 600);
+    const cleanChunkMarkdown = (txt) => txt
+        .replace(/```[\s\S]*?```/g, " ")
+        .replace(/~~~[\s\S]*?~~~/g, " ")
+        .replace(/!\[\[[^\]]+\]\]/g, " ")
+        .replace(/\[\[([^\]|]+)\|([^\]]+)\]\]/g, "$2")
+        .replace(/\[\[([^\]]+)\]\]/g, (_, target) => stripTimestampPrefix(String(target).split("#")[0]))
+        .replace(/\[\^[^\]]+\]/g, "")
+        .replace(/^\s*>\s?(?:\[![a-zA-Z0-9_-]+\][-+]?\s*)?/gm, "")
+        .replace(/\s+/g, " ")
+        .trim();
 
+    const emitSubChunk = (subText, startLine) => {
+        const formulas = extractFormulasFromText(subText);
+        const cleanSnippet = cleanChunkMarkdown(subText).slice(0, 3200);
         if (cleanSnippet || formulas.length > 0 || currentHeading) {
             chunks.push({
                 h: currentHeading,
-                l: currentStartLine,
+                l: startLine,
                 x: cleanSnippet,
-                f: formulas.slice(0, 10)
+                f: formulas.slice(0, 20)
             });
+        }
+    };
+
+    const flush = () => {
+        if (buf.length === 0 && !currentHeading) return;
+        const fullText = buf.join("\n").trim();
+        if (!fullText && !currentHeading) return;
+
+        // If section is modest in size, keep as a single cohesive chunk; otherwise split by paragraph blocks
+        if (fullText.length <= 1300) {
+            emitSubChunk(fullText, currentStartLine);
+            return;
+        }
+
+        let paraLines = [];
+        let paraStartLine = bufLineOffsets[0] ?? currentStartLine;
+        let inMathBlock = false;
+
+        for (let k = 0; k < buf.length; k++) {
+            const ln = buf[k];
+            const lnNo = bufLineOffsets[k] ?? currentStartLine;
+            const trimmed = ln.trim();
+            const dblDollars = (ln.match(/(?<!\\)\$\$/g) || []).length;
+            if (dblDollars % 2 === 1) inMathBlock = !inMathBlock;
+
+            if (!inMathBlock && trimmed === "" && paraLines.join("\n").length >= 650) {
+                emitSubChunk(paraLines.join("\n"), paraStartLine);
+                paraLines = [];
+                paraStartLine = bufLineOffsets[k + 1] ?? lnNo;
+            } else {
+                if (paraLines.length === 0) paraStartLine = lnNo;
+                paraLines.push(ln);
+            }
+        }
+        if (paraLines.length > 0) {
+            emitSubChunk(paraLines.join("\n"), paraStartLine);
         }
     };
 
     for (let i = 0; i < lines.length; i++) {
         const line = lines[i];
+        const absLine = fmLines + i;
         if (/^\s*(?:>\s*)*(```|~~~)/.test(line)) {
             const fence = line.match(/(```|~~~)/)[1];
             if (!line.slice(line.indexOf(fence) + fence.length).includes(fence)) {
                 inFence = !inFence;
             }
             buf.push(line);
+            bufLineOffsets.push(absLine);
             continue;
         }
         if (!inFence) {
@@ -735,22 +1329,24 @@ function parseMarkdownIntoChunksAndFormulas(markdown, basename = "") {
                 flush();
                 currentHeading = hm[2]
                     .replace(/\[\[([^\]|]+)\|([^\]]+)\]\]/g, "$2")
-                    .replace(/\[\[([^\]]+)\]\]/g, "$1")
+                    .replace(/\[\[([^\]]+)\]\]/g, (_, t) => stripTimestampPrefix(String(t).split("#")[0]))
                     .replace(/\[\^[^\]]+\]/g, "")
                     .trim();
-                currentStartLine = fmLines + i;
+                currentStartLine = absLine;
                 buf = [];
+                bufLineOffsets = [];
                 continue;
             }
         }
         buf.push(line);
+        bufLineOffsets.push(absLine);
     }
     flush();
 
     const summary = chunks
         .map(c => `${c.h ? c.h + ": " : ""}${c.x}`)
         .join(" ")
-        .slice(0, 500);
+        .slice(0, 1200);
 
     return {
         chunks,
@@ -809,9 +1405,23 @@ class MathVaultSearchEngine {
 
         this.chunks = [];
         this.chunkVecs = null;
+        this.baseVecChunkLimit = 0;
         this.hasVectorDb = false;
         this.vectorDbInfo = null;
         this.backlinkScores = new Map();
+
+        // Live path lookup & Full-Text Inverted BM25 + Trigram Fuzzy Structures
+        this._pathToNoteIdx = new Map();
+        this._vaultLexicon = new Set();
+        this._trigramVocab = new Map();
+        this._wordDocFreq = new Map();
+        this._notePostings = new Map();
+        this._chunkPostings = new Map();
+        this._bm25Idf = new Map();
+        this._avgNoteLen = 1;
+        this._avgChunkLen = 1;
+        this._activeNoteCount = 0;
+        this._deletedTailChunks = 0;
     }
 
     setBacklinkScores(scoreMap) {
@@ -836,8 +1446,10 @@ class MathVaultSearchEngine {
         this.numNotes = numNotes;
         this.noteVecs = new Float32Array(arrayBuf, 16, numNotes * dim);
         this.chunkVecs = new Float32Array(arrayBuf, 16 + numNotes * dim * 4, numChunks * dim);
+        this.baseVecChunkLimit = numChunks;
 
         this._prepareChunkAndNoteCaches();
+        this._rebuildBm25Index();
         this.hasVectorDb = true;
         this.vectorDbInfo = { created: dbIndex.created || "", numNotes, numChunks };
     }
@@ -846,74 +1458,607 @@ class MathVaultSearchEngine {
         this.notes = notes || [];
         this.chunks = chunks || [];
         this.numNotes = this.notes.length;
+        this.baseVecChunkLimit = 0;
 
-        // Build live IDF weights across the vault for accurate lexical rarity weighting
-        const df = new Map();
-        for (const n of this.notes) {
-            const text = `${n.t || ""} ${(n.a || []).join(" ")} ${n.s || ""}`.toLowerCase();
-            const words = new Set(text.match(/[a-zäöüß0-9]{3,}/g) || []);
-            for (const w of words) {
-                if (!GERMAN_STOPWORDS.has(w)) {
-                    const key = `W:${w}`;
-                    df.set(key, (df.get(key) || 0) + 1);
+        this._prepareChunkAndNoteCaches();
+        this._rebuildBm25Index();
+        this._syncStandaloneVocabIdf();
+
+        // If neural model weights are loaded without prebuilt vector_db, compute live vectors
+        if (this.hasNeuralWeights) {
+            for (let i = 0; i < this.notes.length; i++) {
+                const n = this.notes[i];
+                if (n) n._vec = this._computeLiveNoteEmbedding(n, n._chunks || []);
+            }
+            for (let c = 0; c < this.chunks.length; c++) {
+                const ch = this.chunks[c];
+                if (ch && !ch._deleted) {
+                    const n = this.notes[ch.n];
+                    ch._vec = this._computeLiveChunkEmbedding(ch, n ? n.t : "");
                 }
             }
         }
+
+        this.hasVectorDb = true;
+        this.vectorDbInfo = { created: "live", numNotes: this.notes.length, numChunks: this.chunks.length };
+    }
+
+    _syncStandaloneVocabIdf() {
+        if (this.hasNeuralWeights) return;
         const vocab = {};
-        const idfArr = new Float32Array(df.size);
+        const idfArr = new Float32Array(this._wordDocFreq.size);
         let idx = 0;
-        const N = Math.max(1, this.notes.length);
-        for (const [tok, count] of df.entries()) {
-            vocab[tok] = idx;
+        const N = Math.max(1, this._activeNoteCount);
+        for (const [wFold, count] of this._wordDocFreq.entries()) {
+            vocab[`W:${wFold}`] = idx;
             idfArr[idx] = Math.log((N + 1) / (count + 1)) + 1.0;
             idx++;
         }
         this.vocab = vocab;
         this.idf = idfArr;
-        this.vocabSize = df.size;
-
-        this._prepareChunkAndNoteCaches();
-        this.hasVectorDb = true;
-        this.vectorDbInfo = { created: "live", numNotes: this.notes.length, numChunks: this.chunks.length };
+        this.vocabSize = this._wordDocFreq.size;
     }
 
     /**
-     * Supplements a precomputed neural/vector_db engine with any newly created `.md` notes
-     * in the vault that are not yet present in `this.notes`.
+     * Supplements a precomputed neural/vector_db engine with newly created `.md` notes.
      */
     appendUnindexedLiveNotes(extraNotes, extraChunks) {
         if (!Array.isArray(extraNotes) || extraNotes.length === 0) return;
-        const baseNoteIdx = this.notes.length;
-        for (let i = 0; i < extraNotes.length; i++) {
-            this.notes.push(extraNotes[i]);
-        }
-        if (Array.isArray(extraChunks) && extraChunks.length > 0) {
+        const chunksByLocalNote = new Map();
+        if (Array.isArray(extraChunks)) {
             for (const ch of extraChunks) {
-                this.chunks.push({
-                    ...ch,
-                    n: ch.n + baseNoteIdx
-                });
+                if (!chunksByLocalNote.has(ch.n)) chunksByLocalNote.set(ch.n, []);
+                chunksByLocalNote.get(ch.n).push(ch);
             }
         }
+        for (let i = 0; i < extraNotes.length; i++) {
+            this.upsertNoteRecord(extraNotes[i], chunksByLocalNote.get(i) || [], { rebuildIndex: false });
+        }
         this._prepareChunkAndNoteCaches();
+        this._rebuildBm25Index();
         this.hasVectorDb = this.chunks.length > 0;
     }
 
+    _clearNoteTransientCaches(note) {
+        if (!note) return;
+        delete note._tFold;
+        delete note._aLow;
+        delete note._aFold;
+        delete note._hayTitleFold;
+        delete note._hayFullFold;
+        delete note._tWordsFold;
+        delete note._tCompSet;
+        delete note._fullText;
+        delete note._fullTextFold;
+        delete note._bm25Map;
+        delete note._bm25Len;
+        delete note._rawWords;
+        delete note._preparedFormulas;
+    }
+
+    _computeLiveNoteEmbedding(note, noteChunks = []) {
+        if (!this.hasNeuralWeights || !note) return null;
+        const total = new Map();
+        const merge = (map, mult) => {
+            for (const [k, v] of map.entries()) {
+                total.set(k, (total.get(k) || 0) + v * mult);
+            }
+        };
+        if (note.t) merge(tokenizeTextAndMath(note.t, true), 1.0);
+        for (const al of (note.a || [])) merge(tokenizeTextAndMath(al, true), 1.0);
+        for (const up of (note.u || [])) merge(tokenizeTextAndMath(up, false), 1.2);
+        for (const df of (note.af || [])) merge(tokenizeTextAndMath(df, false), 2.0);
+        for (const ch of noteChunks) {
+            if (!ch || ch._deleted) continue;
+            if (ch.h) merge(tokenizeTextAndMath(ch.h, false), 1.5);
+            if (ch.x) merge(tokenizeTextAndMath(ch.x, false), 1.0);
+            for (const cf of (ch.f || [])) merge(tokenizeTextAndMath(cf, false), 1.4);
+        }
+        if (noteChunks.length === 0 && note.s) {
+            merge(tokenizeTextAndMath(note.s, false), 1.0);
+        }
+        return this.embedTokenCounter(total, 112);
+    }
+
+    _computeLiveChunkEmbedding(chunk, noteTitle = "") {
+        if (!this.hasNeuralWeights || !chunk) return null;
+        const total = new Map();
+        const merge = (map, mult) => {
+            for (const [k, v] of map.entries()) {
+                total.set(k, (total.get(k) || 0) + v * mult);
+            }
+        };
+        if (chunk.x) merge(tokenizeTextAndMath(chunk.x, false), 1.0);
+        if (chunk.h) merge(tokenizeTextAndMath(chunk.h, false), 1.5);
+        if (noteTitle) merge(tokenizeTextAndMath(noteTitle, false), 0.6);
+        for (const f of (chunk.f || [])) merge(tokenizeTextAndMath(f, false), 1.5);
+        return this.embedTokenCounter(total, 112);
+    }
+
+    /**
+     * Live O(1) note removal / tombstone (keeps precomputed Float32Array indices aligned).
+     */
+    removeNoteByPath(relPath, opts = {}) {
+        if (!relPath) return false;
+        const nIdx = this._pathToNoteIdx.get(relPath);
+        if (nIdx === undefined) return false;
+
+        const oldNote = this.notes[nIdx];
+        if (oldNote && Array.isArray(oldNote._chunks)) {
+            for (const ch of oldNote._chunks) {
+                if (ch) {
+                    ch._deleted = true;
+                    this._deletedTailChunks++;
+                }
+            }
+        }
+        this.notes[nIdx] = null;
+        this._pathToNoteIdx.delete(relPath);
+
+        if (opts.rebuildIndex !== false) {
+            this._compactDeletedTailChunks();
+            this._prepareChunkAndNoteCaches();
+            this._rebuildBm25Index();
+            this._syncStandaloneVocabIdf();
+        }
+        return true;
+    }
+
+    /**
+     * Live upsert of a newly created or edited note (including full chunks, formulas, BM25 tokens,
+     * and live neural Bi-Encoder embeddings without needing an external Python rebuild).
+     */
+    upsertNoteRecord(noteObj, rawChunks = [], opts = {}) {
+        if (!noteObj || !noteObj.p) return -1;
+        this._clearNoteTransientCaches(noteObj);
+
+        let nIdx = this._pathToNoteIdx.get(noteObj.p);
+        if (nIdx !== undefined && this.notes[nIdx]) {
+            const prevNote = this.notes[nIdx];
+            if (Array.isArray(prevNote._chunks)) {
+                for (const ch of prevNote._chunks) {
+                    if (ch) {
+                        ch._deleted = true;
+                        this._deletedTailChunks++;
+                    }
+                }
+            }
+            this.notes[nIdx] = noteObj;
+        } else if (nIdx !== undefined) {
+            this.notes[nIdx] = noteObj;
+        } else {
+            nIdx = this.notes.length;
+            this.notes.push(noteObj);
+            this._pathToNoteIdx.set(noteObj.p, nIdx);
+        }
+
+        const preparedChunks = [];
+        for (const ch of rawChunks) {
+            const cObj = {
+                n: nIdx,
+                h: ch.h || "",
+                l: ch.l || 0,
+                x: ch.x || "",
+                f: Array.isArray(ch.f) ? ch.f : []
+            };
+            if (this.hasNeuralWeights) {
+                cObj._vec = this._computeLiveChunkEmbedding(cObj, noteObj.t || "");
+            }
+            this.chunks.push(cObj);
+            preparedChunks.push(cObj);
+        }
+        noteObj._chunks = preparedChunks;
+
+        if (this.hasNeuralWeights) {
+            noteObj._vec = this._computeLiveNoteEmbedding(noteObj, preparedChunks);
+        }
+
+        this.hasVectorDb = this.chunks.length > 0 || this.notes.length > 0;
+
+        if (opts.rebuildIndex !== false) {
+            this._compactDeletedTailChunks();
+            this._prepareChunkAndNoteCaches();
+            this._rebuildBm25Index();
+            this._syncStandaloneVocabIdf();
+        }
+        return nIdx;
+    }
+
+    _compactDeletedTailChunks() {
+        if (this._deletedTailChunks < 250) return;
+        const fixedHead = this.baseVecChunkLimit > 0
+            ? this.chunks.slice(0, this.baseVecChunkLimit)
+            : [];
+        const tail = this.chunks
+            .slice(this.baseVecChunkLimit)
+            .filter(ch => ch && !ch._deleted);
+        this.chunks = fixedHead.concat(tail);
+        this._deletedTailChunks = 0;
+    }
+
     _prepareChunkAndNoteCaches() {
-        // Lightweight O(chunks) reference linking; expensive string folding and formula canonicalization
-        // are computed lazily on first access and cached on each chunk/note object.
+        this._pathToNoteIdx.clear();
         for (let i = 0; i < this.notes.length; i++) {
             const n = this.notes[i];
-            if (n) n._chunks = null;
+            if (n) {
+                n._chunks = [];
+                if (n.p) this._pathToNoteIdx.set(n.p, i);
+            }
         }
         for (let c = 0; c < this.chunks.length; c++) {
             const ch = this.chunks[c];
+            if (!ch || ch._deleted) continue;
             const nIdx = ch.n;
             if (nIdx >= 0 && nIdx < this.notes.length && this.notes[nIdx]) {
-                if (!this.notes[nIdx]._chunks) this.notes[nIdx]._chunks = [];
                 this.notes[nIdx]._chunks.push(ch);
             }
         }
+    }
+
+    static _extractFoldedWords(text) {
+        if (!text) return [];
+        const noCmd = String(text).toLowerCase().replace(/\\[a-zA-Z]+/g, " ");
+        const raw = noCmd.match(/[a-zäöüß0-9]{2,35}/g) || [];
+        const out = [];
+        for (const w of raw) {
+            if (GERMAN_STOPWORDS.has(w) || /^\d+$/.test(w)) continue;
+            const f = foldGermanText(w, true);
+            if (f.length >= 2) out.push(f);
+        }
+        return out;
+    }
+
+    _tokenizeFieldsForBm25(weightedSegments) {
+        const map = new Map();
+        let len = 0;
+        const add = (tok, val) => {
+            map.set(tok, (map.get(tok) || 0) + val);
+        };
+        for (const [txt, mult] of weightedSegments) {
+            if (!txt) continue;
+            const words = MathVaultSearchEngine._extractFoldedWords(txt);
+            for (const wf of words) {
+                len += mult;
+                add(wf, mult);
+                const st = germanStem(wf);
+                if (st.length >= 4 && st !== wf) {
+                    add(`S:${st}`, mult * 0.85);
+                } else if (wf.length >= 4) {
+                    add(`S:${wf}`, mult * 0.45);
+                }
+                if (wf.length >= 8) {
+                    const parts = decomposeGermanCompound(wf, this._vaultLexicon);
+                    for (const cp of parts) {
+                        add(cp, mult * 0.66);
+                        const cpStem = germanStem(cp);
+                        if (cpStem.length >= 4 && cpStem !== cp) {
+                            add(`S:${cpStem}`, mult * 0.56);
+                        }
+                    }
+                }
+            }
+        }
+        return { map, len: Math.max(1, len) };
+    }
+
+    /**
+     * Builds the Full-Text Inverted Okapi BM25 index across all notes and sections/chunks,
+     * plus the vault lexicon for German compound decomposition and 3-gram fuzzy lookup.
+     */
+    _rebuildBm25Index() {
+        // 1. Collect live vault lexicon (4..18 char words) for accurate domain compound splitting & fuzzy search
+        const lexicon = new Set();
+        const wordDf = new Map();
+
+        for (let i = 0; i < this.notes.length; i++) {
+            const n = this.notes[i];
+            if (!n) continue;
+            if (!n._rawWords) {
+                const segs = [
+                    n.t || "",
+                    (n.a || []).join(" "),
+                    (n.u || []).join(" "),
+                    n.s || ""
+                ];
+                if (Array.isArray(n._chunks)) {
+                    for (const ch of n._chunks) {
+                        if (ch && !ch._deleted) segs.push(ch.h || "", ch.x || "");
+                    }
+                }
+                n._rawWords = Array.from(new Set(MathVaultSearchEngine._extractFoldedWords(segs.join(" "))));
+            }
+            for (const wf of n._rawWords) {
+                wordDf.set(wf, (wordDf.get(wf) || 0) + 1);
+                if (wf.length >= 4 && wf.length <= 18) {
+                    lexicon.add(wf);
+                }
+            }
+        }
+
+        const lexiconChanged = lexicon.size !== this._vaultLexicon.size;
+        this._vaultLexicon = lexicon;
+        this._wordDocFreq = wordDf;
+
+        // Build 3-gram index over distinct vault words (>= 4 chars) for <0.5ms vault-wide fuzzy typo search
+        const trigramVocab = new Map();
+        for (const wf of wordDf.keys()) {
+            if (wf.length < 4) continue;
+            const padded = `#${wf}`;
+            const seenG = new Set();
+            for (let k = 0; k <= padded.length - 3; k++) {
+                const g = padded.slice(k, k + 3);
+                if (seenG.has(g)) continue;
+                seenG.add(g);
+                let arr = trigramVocab.get(g);
+                if (!arr) {
+                    arr = [];
+                    trigramVocab.set(g, arr);
+                }
+                arr.push(wf);
+            }
+        }
+        this._trigramVocab = trigramVocab;
+
+        // 2. Build inverted postings for notes & chunks (reusing cached _bm25Map on unchanged items)
+        const notePostings = new Map();
+        const chunkPostings = new Map();
+        const termDocFreq = new Map();
+
+        let activeNotes = 0;
+        let totalNoteLen = 0;
+        for (let i = 0; i < this.notes.length; i++) {
+            const n = this.notes[i];
+            if (!n) continue;
+            activeNotes++;
+            if (!n._bm25Map || lexiconChanged) {
+                const segs = [
+                    [n.t || "", 3.5],
+                    [(n.a || []).join(" "), 2.8],
+                    [(n.u || []).join(" "), 1.5]
+                ];
+                if (Array.isArray(n._chunks) && n._chunks.length > 0) {
+                    for (const ch of n._chunks) {
+                        if (!ch || ch._deleted) continue;
+                        if (ch.h) segs.push([ch.h, 2.2]);
+                        if (ch.x) segs.push([ch.x, 1.0]);
+                    }
+                } else if (n.s) {
+                    segs.push([n.s, 1.2]);
+                }
+                const tokRes = this._tokenizeFieldsForBm25(segs);
+                n._bm25Map = tokRes.map;
+                n._bm25Len = tokRes.len;
+            }
+            totalNoteLen += n._bm25Len;
+            for (const [term, tf] of n._bm25Map.entries()) {
+                let list = notePostings.get(term);
+                if (!list) {
+                    list = [];
+                    notePostings.set(term, list);
+                }
+                list.push(i, tf);
+                termDocFreq.set(term, (termDocFreq.get(term) || 0) + 1);
+            }
+        }
+
+        let activeChunks = 0;
+        let totalChunkLen = 0;
+        for (let c = 0; c < this.chunks.length; c++) {
+            const ch = this.chunks[c];
+            if (!ch || ch._deleted) continue;
+            const parentNote = this.notes[ch.n];
+            if (!parentNote) continue;
+            activeChunks++;
+            if (!ch._bm25Map || lexiconChanged) {
+                const segs = [
+                    [ch.h || "", 2.4],
+                    [ch.x || "", 1.0],
+                    [`${parentNote.t || ""} ${(parentNote.a || []).join(" ")}`, 0.7]
+                ];
+                const tokRes = this._tokenizeFieldsForBm25(segs);
+                ch._bm25Map = tokRes.map;
+                ch._bm25Len = tokRes.len;
+            }
+            totalChunkLen += ch._bm25Len;
+            for (const [term, tf] of ch._bm25Map.entries()) {
+                let list = chunkPostings.get(term);
+                if (!list) {
+                    list = [];
+                    chunkPostings.set(term, list);
+                }
+                list.push(c, tf);
+            }
+        }
+
+        const bm25Idf = new Map();
+        const N = Math.max(1, activeNotes);
+        for (const [term, df] of termDocFreq.entries()) {
+            // Smooth non-negative Okapi BM25 IDF
+            bm25Idf.set(term, Math.log(1.0 + (N - df + 0.5) / (df + 0.5)));
+        }
+
+        this._notePostings = notePostings;
+        this._chunkPostings = chunkPostings;
+        this._bm25Idf = bm25Idf;
+        this._activeNoteCount = activeNotes;
+        this._avgNoteLen = activeNotes > 0 ? (totalNoteLen / activeNotes) : 1;
+        this._avgChunkLen = activeChunks > 0 ? (totalChunkLen / activeChunks) : 1;
+    }
+
+    /**
+     * Finds fuzzy (typo distance <= 1..2) and prefix expansions across the entire vault vocabulary
+     * in < 0.5 ms using the 3-gram candidate table.
+     */
+    _findFuzzyVaultTerms(qWordFold) {
+        if (!qWordFold || qWordFold.length < 4 || this._trigramVocab.size === 0) return [];
+        const padded = `#${qWordFold}`;
+        const candHits = new Map();
+        for (let i = 0; i <= padded.length - 3; i++) {
+            const g = padded.slice(i, i + 3);
+            const list = this._trigramVocab.get(g);
+            if (!list) continue;
+            for (let k = 0; k < list.length; k++) {
+                const w = list[k];
+                if (w === qWordFold) continue;
+                candHits.set(w, (candHits.get(w) || 0) + 1);
+            }
+        }
+
+        const maxDist = qWordFold.length >= 7 ? 2 : 1;
+        const minShared = qWordFold.length >= 6 ? 2 : 1;
+        const matches = [];
+
+        for (const [cand, shared] of candHits.entries()) {
+            if (shared < minShared) continue;
+            if (qWordFold.length >= 4 && cand.startsWith(qWordFold) && cand.length <= qWordFold.length + 10) {
+                matches.push({ term: cand, boost: 0.78, df: this._wordDocFreq.get(cand) || 1 });
+                continue;
+            }
+            // Require >= 5 chars and matching first letter (or swapped first two chars) for Levenshtein typo tolerance
+            if (
+                qWordFold.length >= 5 &&
+                Math.abs(cand.length - qWordFold.length) <= maxDist &&
+                (cand[0] === qWordFold[0] || (cand.length >= 2 && cand[0] === qWordFold[1] && cand[1] === qWordFold[0]))
+            ) {
+                const d = boundedLevenshtein(qWordFold, cand, maxDist);
+                if (d <= maxDist) {
+                    matches.push({
+                        term: cand,
+                        boost: d === 1 ? 0.82 : 0.66,
+                        df: this._wordDocFreq.get(cand) || 1
+                    });
+                }
+            }
+        }
+
+        matches.sort((a, b) => (b.boost - a.boost) || (b.df - a.df));
+        return matches.slice(0, 5);
+    }
+
+    /**
+     * Evaluates Okapi BM25 across all notes & chunks using the inverted index, expanding
+     * query terms with stems, German compound decompositions, and vault-wide fuzzy/prefix matches.
+     */
+    _evaluateBm25(textQuery) {
+        const rawWords = MathVaultSearchEngine._extractFoldedWords(textQuery);
+        if (rawWords.length === 0 || this._activeNoteCount === 0) {
+            return { noteScores: null, chunkScores: null };
+        }
+
+        const uniqueWords = Array.from(new Set(rawWords));
+        // Each query group represents one user query word + its stem/compound/fuzzy variants
+        // Taking max/saturated contribution per group prevents fuzzy fan-out from overwhelming exact terms.
+        const noteAcc = new Float32Array(this.notes.length);
+        const chunkAcc = new Float32Array(this.chunks.length);
+        const noteMatchedGroups = new Uint16Array(this.notes.length);
+        const K1 = 1.5;
+        const B_NOTE = 0.68;
+        const B_CHUNK = 0.72;
+        const avgN = this._avgNoteLen;
+        const avgC = this._avgChunkLen;
+
+        let idealNoteMax = 0;
+        let idealChunkMax = 0;
+        const groupNoteTmp = new Map();
+        const groupChunkTmp = new Map();
+
+        for (const qw of uniqueWords) {
+            groupNoteTmp.clear();
+            groupChunkTmp.clear();
+
+            const variants = [{ term: qw, weight: 1.0 }];
+            const stem = germanStem(qw);
+            if (stem.length >= 4) {
+                variants.push({ term: `S:${stem}`, weight: 0.84 });
+            }
+            if (qw.length >= 8) {
+                const comp = decomposeGermanCompound(qw, this._vaultLexicon);
+                for (const cp of comp) {
+                    variants.push({ term: cp, weight: 0.64 });
+                }
+            }
+
+            const exactDf = this._wordDocFreq.get(qw) || 0;
+            if (exactDf <= 2 && qw.length >= 4) {
+                const fuzzy = this._findFuzzyVaultTerms(qw);
+                for (const fz of fuzzy) {
+                    variants.push({ term: fz.term, weight: fz.boost * (exactDf === 0 ? 1.0 : 0.75) });
+                }
+            }
+
+            const baseIdf = this._bm25Idf.get(qw)
+                ?? this._bm25Idf.get(`S:${stem}`)
+                ?? Math.log(1.0 + (this._activeNoteCount + 0.5) / 1.5);
+            // Reference score if the term appears once in a concise title (tf=3.5, len=avgN*0.6)
+            const refTf = 3.5;
+            const refNoteNorm = (refTf * (K1 + 1)) / (refTf + K1 * (1 - B_NOTE + B_NOTE * 0.6));
+            idealNoteMax += baseIdf * refNoteNorm;
+            const refChunkTf = 2.4;
+            const refChunkNorm = (refChunkTf * (K1 + 1)) / (refChunkTf + K1 * (1 - B_CHUNK + B_CHUNK * 0.7));
+            idealChunkMax += baseIdf * refChunkNorm;
+
+            for (const v of variants) {
+                const idf = this._bm25Idf.get(v.term);
+                if (!idf) continue;
+                const effIdf = Math.min(idf, baseIdf * 1.25) * v.weight;
+
+                const nPost = this._notePostings.get(v.term);
+                if (nPost) {
+                    for (let p = 0; p < nPost.length; p += 2) {
+                        const nIdx = nPost[p];
+                        const tf = nPost[p + 1];
+                        const note = this.notes[nIdx];
+                        if (!note) continue;
+                        const dl = note._bm25Len || avgN;
+                        const s = effIdf * ((tf * (K1 + 1)) / (tf + K1 * (1 - B_NOTE + B_NOTE * (dl / avgN))));
+                        const prev = groupNoteTmp.get(nIdx) || 0;
+                        // Keep strongest variant + small bonus for compound multi-part hits
+                        groupNoteTmp.set(nIdx, s > prev ? s + prev * 0.22 : prev + s * 0.22);
+                    }
+                }
+
+                const cPost = this._chunkPostings.get(v.term);
+                if (cPost) {
+                    for (let p = 0; p < cPost.length; p += 2) {
+                        const cIdx = cPost[p];
+                        const tf = cPost[p + 1];
+                        const ch = this.chunks[cIdx];
+                        if (!ch || ch._deleted) continue;
+                        const dl = ch._bm25Len || avgC;
+                        const s = effIdf * ((tf * (K1 + 1)) / (tf + K1 * (1 - B_CHUNK + B_CHUNK * (dl / avgC))));
+                        const prev = groupChunkTmp.get(cIdx) || 0;
+                        groupChunkTmp.set(cIdx, s > prev ? s + prev * 0.22 : prev + s * 0.22);
+                    }
+                }
+            }
+
+            for (const [nIdx, gScore] of groupNoteTmp.entries()) {
+                noteAcc[nIdx] += gScore;
+                noteMatchedGroups[nIdx]++;
+            }
+            for (const [cIdx, gScore] of groupChunkTmp.entries()) {
+                chunkAcc[cIdx] += gScore;
+            }
+        }
+
+        const normDenomN = Math.max(1e-6, idealNoteMax);
+        const normDenomC = Math.max(1e-6, idealChunkMax);
+        const numGroups = uniqueWords.length;
+
+        for (let i = 0; i < noteAcc.length; i++) {
+            if (noteAcc[i] <= 0) continue;
+            const rawRatio = noteAcc[i] / normDenomN;
+            const coverage = noteMatchedGroups[i] / numGroups;
+            // Smooth saturation into [0, 0.96] rewarding full multi-word query coverage
+            noteAcc[i] = Math.min(0.96, (rawRatio / (rawRatio + 0.55)) * (0.68 + 0.32 * coverage) * 1.18);
+        }
+        for (let c = 0; c < chunkAcc.length; c++) {
+            if (chunkAcc[c] <= 0) continue;
+            const rawRatio = chunkAcc[c] / normDenomC;
+            chunkAcc[c] = Math.min(0.96, (rawRatio / (rawRatio + 0.52)) * 1.15);
+        }
+
+        return { noteScores: noteAcc, chunkScores: chunkAcc };
     }
 
     embedTokenCounter(tokenCounts, maxLen = 64) {
@@ -1015,12 +2160,12 @@ class MathVaultSearchEngine {
         }
         let combined;
         if (isMathHeavy) {
-            combined = 0.50 * neuralSim + 0.35 * formulaSim + 0.15 * lexicalSim;
+            combined = 0.48 * neuralSim + 0.37 * formulaSim + 0.15 * lexicalSim;
             if (formulaSim > 0.85) {
-                combined = Math.max(combined, 0.92 * formulaSim + 0.08 * neuralSim);
+                combined = Math.max(combined, 0.93 * formulaSim + 0.07 * neuralSim);
             }
         } else {
-            combined = 0.60 * neuralSim + 0.40 * lexicalSim;
+            combined = 0.56 * neuralSim + 0.44 * lexicalSim;
             if (lexicalSim > 0.85) {
                 combined = Math.max(combined, 0.90 * lexicalSim + 0.10 * neuralSim);
             }
@@ -1033,14 +2178,16 @@ class MathVaultSearchEngine {
             .filter(w => !GERMAN_STOPWORDS.has(w));
         const unique = [...new Set(words)];
         return unique.map(w => {
-            const tid = this.vocab ? this.vocab[`W:${w}`] : undefined;
+            const wFold = foldGermanText(w, true);
+            const tid = this.vocab ? (this.vocab[`W:${w}`] ?? this.vocab[`W:${wFold}`]) : undefined;
             const weight = (tid !== undefined && this.idf && this.idf[tid] !== undefined)
                 ? Math.exp(this.idf[tid] * 0.65)
                 : Math.exp(3.5 + Math.min(w.length, 14) * 0.15);
             return {
                 word: w,
-                fold: foldGermanText(w, true),
+                fold: wFold,
                 stem: germanStem(w),
+                compounds: wFold.length >= 8 ? decomposeGermanCompound(wFold, this._vaultLexicon) : [],
                 weight
             };
         });
@@ -1058,7 +2205,7 @@ class MathVaultSearchEngine {
 
     static ensureChunkFormulasPrepared(chunk) {
         if (chunk._canon === undefined) {
-            chunk._canon = (chunk.f || []).map(canonicalizeFormula).filter(Boolean);
+            chunk._canon = (chunk.f || []).map(f => canonicalizeFormula(f)).filter(Boolean);
         }
         return chunk._canon;
     }
@@ -1084,6 +2231,21 @@ class MathVaultSearchEngine {
                 inChunk += item.weight * 0.88;
                 inChunkOrTitle += item.weight * 0.88;
                 matchedTermsInChunk.push(item.stem);
+            } else if (Array.isArray(item.compounds) && item.compounds.length >= 2) {
+                let cHits = 0;
+                for (const cp of item.compounds) {
+                    if (cp.length >= 4 && searchFold.includes(cp)) {
+                        cHits++;
+                        matchedTermsInChunk.push(cp);
+                    }
+                }
+                if (cHits > 0) {
+                    const frac = Math.min(1, cHits / Math.min(2, item.compounds.length));
+                    inChunk += item.weight * 0.76 * frac;
+                    inChunkOrTitle += item.weight * 0.76 * frac;
+                } else if (titleFold.includes(item.fold)) {
+                    inChunkOrTitle += item.weight;
+                }
             } else if (titleFold.includes(item.fold)) {
                 inChunkOrTitle += item.weight;
             } else if (item.stem.length >= 4 && titleFold.includes(item.stem)) {
@@ -1092,19 +2254,22 @@ class MathVaultSearchEngine {
         }
         if (total <= 0) return 0;
 
-        let score = 0.60 * (inChunk / total) + 0.40 * (inChunkOrTitle / total);
+        let score = 0.62 * (inChunk / total) + 0.38 * (inChunkOrTitle / total);
         if (qFold.length >= 8 && searchFold.includes(qFold)) {
             score += 0.25;
         } else if (matchedTermsInChunk.length >= 2) {
             const prox = computeProximityBonus(matchedTermsInChunk, searchFold);
-            score += prox * (matchedTermsInChunk.length / qWords.length);
+            score += prox * Math.min(1, matchedTermsInChunk.length / qWords.length);
         }
         return Math.min(1.0, score);
     }
 
-    static chunkFormulaScore(query, chunk) {
+    static chunkFormulaScore(query, chunk, precomputedSpec = null) {
         if (!chunk.f || chunk.f.length === 0) return { score: 0, matchedFormula: "" };
-        return computeFormulaSimilarity(query, { af: chunk.f });
+        if (!chunk._formulaHolder) {
+            chunk._formulaHolder = { af: chunk.f };
+        }
+        return computeFormulaSimilarity(query, chunk._formulaHolder, precomputedSpec);
     }
 
     static splitQueryTextAndFormulas(rawQuery) {
@@ -1135,10 +2300,21 @@ class MathVaultSearchEngine {
 
     search(query, topK = 15, allowedPaths = null) {
         if (!query || !String(query).trim()) return [];
+        if (this._activeNoteCount === 0 && this.notes.some(Boolean)) {
+            this._prepareChunkAndNoteCaches();
+            this._rebuildBm25Index();
+        }
+
         const cleanQuery = String(query).trim();
         const { textQuery, formulaQueries, hasInlineMath } = MathVaultSearchEngine.splitQueryTextAndFormulas(cleanQuery);
 
-        const isPlainMath = !hasInlineMath && /[\\^_={}]|^[A-Za-z0-9()\\_\s]{1,12}\/[A-Za-z0-9()\\_\s]{1,12}$|\b[A-Za-z0-9]{1,3}\s*\/\s*[A-Za-z0-9]{1,3}\b|\\(?:int|sum|frac|partial|delta|omega|infty|sqrt|lim|cap|cup|langle)/.test(cleanQuery);
+        const isPlainMath = !hasInlineMath && (
+            /[\\^_={}]|[∇∫∮∑∏∂]/.test(cleanQuery) ||
+            /^[A-Za-z0-9()\\_\s]{1,14}\/[A-Za-z0-9()\\_\s]{1,14}$/.test(cleanQuery) ||
+            /\b[A-Za-z0-9]{1,3}\s*\/\s*[A-Za-z0-9]{1,3}\b/.test(cleanQuery) ||
+            /\\(?:int|oint|iint|sum|prod|frac|dfrac|partial|nabla|Delta|vec|mathbf|operatorname|delta|omega|varepsilon|epsilon|mu|rho|sigma|phi|varphi|theta|infty|sqrt|lim|cap|cup|langle)/.test(cleanQuery) ||
+            /\b(?:rot|div|grad|curl)\s*\(/.test(cleanQuery)
+        );
         const rawTextForConstraints = hasInlineMath ? textQuery : cleanQuery;
         const {
             semanticTextQuery,
@@ -1164,16 +2340,25 @@ class MathVaultSearchEngine {
             ? `${effectiveTextQuery} ${formulaQueries.join(" ")}`.trim()
             : (effectiveTextQuery || cleanQuery);
         const qEmb = (this.hasNeuralWeights && embedInput) ? this.embedQuery(embedInput) : null;
-        const useNeural = Boolean(qEmb && this.noteVecs);
+        const useNeural = Boolean(qEmb && (this.noteVecs || this.hasNeuralWeights));
 
         const D = this.embedDim;
         const backlinkMap = this.backlinkScores instanceof Map ? this.backlinkScores : null;
 
+        // Evaluate Full-Text Inverted BM25 (including stems, compounds & vault-wide fuzzy/prefix expansion)
+        const bm25 = effectiveTextQuery
+            ? this._evaluateBm25(effectiveTextQuery)
+            : { noteScores: null, chunkScores: null };
+
+        const preparedFormulaSpecs = isMathHeavy
+            ? activeFormulas.map(fq => ({ raw: fq, spec: prepareQueryFormulaSpec(fq) })).filter(x => x.spec)
+            : [];
+
         const evalBestFormula = (targetObj) => {
             let bestS = 0;
-            let bestF = targetObj.f || "";
-            for (const fq of activeFormulas) {
-                const res = computeFormulaSimilarity(fq, targetObj);
+            let bestF = "";
+            for (const { raw, spec } of preparedFormulaSpecs) {
+                const res = computeFormulaSimilarity(raw, targetObj, spec);
                 if (res.score > bestS) {
                     bestS = res.score;
                     bestF = res.matchedFormula || bestF;
@@ -1209,22 +2394,33 @@ class MathVaultSearchEngine {
             }
 
             let neuralSim = 0;
-            const hasNoteVec = useNeural && i < this.numNotes && (i + 1) * D <= this.noteVecs.length;
-            if (hasNoteVec) {
-                const offset = i * D;
-                let dot = 0.0;
-                for (let d = 0; d < D; d++) {
-                    dot += qEmb[d] * this.noteVecs[offset + d];
+            let hasNoteVec = false;
+            if (useNeural) {
+                if (note._vec && note._vec.length === D) {
+                    hasNoteVec = true;
+                    let dot = 0.0;
+                    for (let d = 0; d < D; d++) dot += qEmb[d] * note._vec[d];
+                    neuralSim = Math.max(0, dot);
+                } else if (this.noteVecs && i < this.numNotes && (i + 1) * D <= this.noteVecs.length) {
+                    hasNoteVec = true;
+                    const offset = i * D;
+                    let dot = 0.0;
+                    for (let d = 0; d < D; d++) dot += qEmb[d] * this.noteVecs[offset + d];
+                    neuralSim = Math.max(0, dot);
                 }
-                neuralSim = Math.max(0, dot);
             }
 
             const { score: formulaSim, matchedFormula } = isMathHeavy
                 ? evalBestFormula(note)
-                : { score: 0, matchedFormula: note.f || "" };
-            const lexicalSim = effectiveTextQuery
-                ? computeLexicalScore(effectiveTextQuery, note, this.vocab, this.idf)
+                : { score: 0, matchedFormula: "" };
+            const bm25Note = (bm25.noteScores && i < bm25.noteScores.length) ? bm25.noteScores[i] : 0;
+            // Fast BM25 inverted-index gate: only run detailed string-level lexical scoring on candidate notes!
+            const directLex = (effectiveTextQuery && (bm25Note > 0 || neuralSim >= 0.20 || !bm25.noteScores))
+                ? computeLexicalScore(effectiveTextQuery, note, this.vocab, this.idf, this._vaultLexicon)
                 : 0;
+            const lexicalSim = directLex >= 0.98
+                ? directLex
+                : Math.max(directLex, bm25Note, 0.55 * directLex + 0.45 * bm25Note);
             const blInfo = backlinkMap ? backlinkMap.get(note.p) : null;
 
             noteResults[i] = {
@@ -1233,86 +2429,82 @@ class MathVaultSearchEngine {
                 neuralScore: neuralSim,
                 formulaScore: formulaSim,
                 lexicalScore: lexicalSim,
+                bm25Score: bm25Note,
                 bestNeural: neuralSim,
                 bestFormula: formulaSim,
                 bestLexical: lexicalSim,
                 backlinkCount: blInfo ? blInfo.count : 0,
                 backlinkScore: blInfo ? blInfo.score : 0,
-                matchedFormula: matchedFormula || note.f || "",
+                matchedFormula: isMathHeavy ? (matchedFormula || note.f || "") : "",
                 chunk: null,
                 chunkScore: 0,
-                chunkHits: 0
+                chunkHits: 0,
+                matchSnippet: ""
             };
         }
 
+        const qWords = effectiveTextQuery ? this.weightedQueryWords(effectiveTextQuery) : [];
+
         if (this.hasVectorDb && this.chunks.length > 0) {
-            const qWords = effectiveTextQuery ? this.weightedQueryWords(effectiveTextQuery) : [];
             const numChunks = this.chunks.length;
             const neural = new Float32Array(numChunks);
+            const hasChunkVecArr = new Uint8Array(numChunks);
             const vecChunkLimit = (useNeural && this.chunkVecs && D > 0)
-                ? Math.floor(this.chunkVecs.length / D)
+                ? Math.min(this.baseVecChunkLimit || Infinity, Math.floor(this.chunkVecs.length / D))
                 : 0;
 
-            if (vecChunkLimit > 0) {
-                const lim = Math.min(numChunks, vecChunkLimit);
-                for (let c = 0; c < lim; c++) {
-                    if (allowedPaths && !noteResults[this.chunks[c].n]) continue;
-                    const offset = c * D;
-                    let dot = 0.0;
-                    for (let d = 0; d < D; d++) {
-                        dot += qEmb[d] * this.chunkVecs[offset + d];
+            if (useNeural && D > 0) {
+                for (let c = 0; c < numChunks; c++) {
+                    const ch = this.chunks[c];
+                    if (!ch || ch._deleted) continue;
+                    if (!noteResults[ch.n]) continue;
+                    if (ch._vec && ch._vec.length === D) {
+                        hasChunkVecArr[c] = 1;
+                        let dot = 0.0;
+                        for (let d = 0; d < D; d++) dot += qEmb[d] * ch._vec[d];
+                        neural[c] = dot > 0 ? dot : 0;
+                    } else if (c < vecChunkLimit) {
+                        hasChunkVecArr[c] = 1;
+                        const offset = c * D;
+                        let dot = 0.0;
+                        for (let d = 0; d < D; d++) dot += qEmb[d] * this.chunkVecs[offset + d];
+                        neural[c] = dot > 0 ? dot : 0;
                     }
-                    neural[c] = dot > 0 ? dot : 0;
                 }
             }
 
             let formulaCandidates = null;
             if (isMathHeavy) {
                 formulaCandidates = new Set();
-                if (vecChunkLimit > 0) {
-                    const order = Array.from(neural.keys()).sort((a, b) => neural[b] - neural[a]);
-                    for (let k = 0; k < Math.min(400, order.length); k++) formulaCandidates.add(order[k]);
-                }
-
-                const allVariants = [];
-                for (const fq of activeFormulas) {
-                    const qc = canonicalizeFormula(fq);
-                    if (qc.length >= 3) {
-                        allVariants.push(qc);
-                        const qp = qc.split("=");
-                        if (qp.length === 2 && qp[0] && qp[1]) {
-                            allVariants.push(`${qp[1]}=${qp[0]}`);
-                        }
-                    }
-                }
-                if (allVariants.length > 0) {
-                    for (let c = 0; c < numChunks; c++) {
-                        if (allowedPaths && !noteResults[this.chunks[c].n]) continue;
-                        const chObj = this.chunks[c];
-                        if (!chObj.f || chObj.f.length === 0) continue;
-                        const canons = MathVaultSearchEngine.ensureChunkFormulasPrepared(chObj);
-                        for (const fc of canons) {
-                            if (allVariants.some(qv => fc.includes(qv) || (fc.length >= 4 && qv.includes(fc)))) {
-                                formulaCandidates.add(c);
-                                break;
-                            }
-                        }
-                    }
-                } else {
-                    for (let c = 0; c < numChunks; c++) {
-                        if (this.chunks[c].f && this.chunks[c].f.length > 0) formulaCandidates.add(c);
+                // Check ALL chunks that contain at least one formula (typically < 1500 chunks, takes < 1.5 ms
+                // and guarantees newly edited/live chunks and reordered-atom formulas are never missed!)
+                for (let c = 0; c < numChunks; c++) {
+                    const chObj = this.chunks[c];
+                    if (!chObj || chObj._deleted || !noteResults[chObj.n]) continue;
+                    if (chObj.f && chObj.f.length > 0) {
+                        formulaCandidates.add(c);
                     }
                 }
             }
 
             for (let c = 0; c < numChunks; c++) {
                 const chunk = this.chunks[c];
+                if (!chunk || chunk._deleted) continue;
                 const res = noteResults[chunk.n];
                 if (!res) continue;
 
-                const hasChunkVec = c < vecChunkLimit;
+                const hasChunkVec = hasChunkVecArr[c] === 1;
                 const isFormulaCand = formulaCandidates && formulaCandidates.has(c);
-                const lexicalSim = qWords.length > 0 ? MathVaultSearchEngine.chunkLexicalScore(qFold, qWords, chunk, res.note) : 0;
+                const bm25Chunk = (bm25.chunkScores && c < bm25.chunkScores.length) ? bm25.chunkScores[c] : 0;
+
+                // Fast inverted-index gate: only run string-level chunkLexicalScore on chunks with BM25/neural/required activity!
+                if (bm25Chunk < 0.04 && neural[c] < 0.18 && !isFormulaCand && reqNorms.length === 0) continue;
+
+                const subLex = (qWords.length > 0 && (bm25Chunk >= 0.04 || neural[c] >= 0.24 || reqNorms.length > 0))
+                    ? MathVaultSearchEngine.chunkLexicalScore(qFold, qWords, chunk, res.note)
+                    : 0;
+                const lexicalSim = Math.max(subLex, bm25Chunk, 0.50 * subLex + 0.50 * bm25Chunk);
+
                 let chunkReqHits = 0;
                 if (reqNorms.length > 0) {
                     MathVaultSearchEngine.ensureChunkPrepared(chunk, res.note);
@@ -1322,13 +2514,13 @@ class MathVaultSearchEngine {
                         if (matchesRequiredTerm(chLower, chFold, req)) chunkReqHits++;
                     }
                 }
-                if (neural[c] < 0.2 && lexicalSim < 0.18 && !isFormulaCand && chunkReqHits === 0) continue;
+                if (neural[c] < 0.18 && lexicalSim < 0.14 && !isFormulaCand && chunkReqHits === 0) continue;
 
                 let formulaSim = 0;
                 let matchedFormula = "";
                 if (isFormulaCand) {
-                    for (const fq of activeFormulas) {
-                        const fs = MathVaultSearchEngine.chunkFormulaScore(fq, chunk);
+                    for (const { raw, spec } of preparedFormulaSpecs) {
+                        const fs = MathVaultSearchEngine.chunkFormulaScore(raw, chunk, spec);
                         if (fs.score > formulaSim) {
                             formulaSim = fs.score;
                             matchedFormula = fs.matchedFormula;
@@ -1345,29 +2537,35 @@ class MathVaultSearchEngine {
                     1.0,
                     MathVaultSearchEngine.combineScores(isMathHeavy, neural[c], formulaSim, lexicalSim, hasChunkVec) + reqBonus
                 );
-                if (chunkScore > 0.45) res.chunkHits++;
+                if (chunkScore > 0.42) res.chunkHits++;
                 if (chunkScore > res.chunkScore) {
                     res.chunkScore = chunkScore;
                     res.chunk = chunk;
-                    if (matchedFormula) res.chunkFormula = matchedFormula;
+                    if (isMathHeavy && matchedFormula) res.chunkFormula = matchedFormula;
                 }
             }
 
             for (const res of noteResults) {
                 if (!res) continue;
                 if (res.chunk) {
-                    const multiHitBonus = 0.008 * Math.min(2, Math.max(0, res.chunkHits - 1));
+                    const multiHitBonus = 0.01 * Math.min(3, Math.max(0, res.chunkHits - 1));
                     if (res.chunkScore > res.score) {
                         res.score = res.chunkScore;
-                        if (res.chunkFormula) res.matchedFormula = res.chunkFormula;
+                    }
+                    if (isMathHeavy && res.chunkFormula) {
+                        res.matchedFormula = res.chunkFormula;
                     }
                     res.score += multiHitBonus;
+                }
+                // Fallback formula preview only when there is no matching text chunk or query is math-heavy
+                if (!res.matchedFormula && !res.chunk && res.note.f) {
+                    res.matchedFormula = res.note.f;
                 }
             }
         }
 
         const candidates = noteResults.filter(
-            r => r && (reqNorms.length > 0 || r.score > 0.08 || r.bestNeural > 0.18 || r.bestLexical > 0.14 || r.bestFormula > 0.15)
+            r => r && (reqNorms.length > 0 || r.score > 0.08 || r.bestNeural > 0.18 || r.bestLexical > 0.12 || r.bestFormula > 0.15)
         );
         if (candidates.length === 0) return [];
         if (reqNorms.length > 0) {
@@ -1388,27 +2586,31 @@ class MathVaultSearchEngine {
         };
 
         const neuralRanks = useNeural ? assignRanks(candidates, r => r.bestNeural, 0.10) : new Map();
-        const lexicalRanks = assignRanks(candidates, r => r.bestLexical, 0.08);
+        const lexicalRanks = assignRanks(candidates, r => r.bestLexical, 0.06);
+        const bm25Ranks = effectiveTextQuery ? assignRanks(candidates, r => r.bm25Score || 0, 0.06) : null;
         const formulaRanks = isMathHeavy ? assignRanks(candidates, r => r.bestFormula, 0.08) : null;
         const graphRanks = (backlinkMap && backlinkMap.size > 0)
             ? assignRanks(candidates, r => (r.score > 0.22 ? r.backlinkScore : 0), 0.01)
             : null;
 
-        const wNeural = useNeural ? 1.0 : 0.0;
-        const wLexical = isMixedQuery ? 1.05 : (isMathHeavy ? 0.65 : 1.15);
-        const wFormula = isMixedQuery ? 1.15 : (isMathHeavy ? 1.25 : 0.0);
-        const wGraph = graphRanks && graphRanks.size > 0 ? (isMathHeavy ? 0.15 : 0.22) : 0.0;
-        const rrfMax = Math.max(1e-6, (wNeural + wLexical + wFormula + wGraph) / (RRF_K + 1));
+        const wNeural = useNeural ? 0.95 : 0.0;
+        const wLexical = isMixedQuery ? 0.85 : (isMathHeavy ? 0.50 : 0.95);
+        const wBm25 = bm25Ranks && bm25Ranks.size > 0 ? (isMathHeavy ? 0.25 : 0.55) : 0.0;
+        const wFormula = isMixedQuery ? 1.20 : (isMathHeavy ? 1.30 : 0.0);
+        const wGraph = graphRanks && graphRanks.size > 0 ? (isMathHeavy ? 0.15 : 0.20) : 0.0;
+        const rrfMax = Math.max(1e-6, (wNeural + wLexical + wBm25 + wFormula + wGraph) / (RRF_K + 1));
 
         for (const r of candidates) {
             let rrfSum = 0;
             const rN = neuralRanks.get(r);
             const rL = lexicalRanks.get(r);
+            const rB = bm25Ranks ? bm25Ranks.get(r) : undefined;
             const rF = formulaRanks ? formulaRanks.get(r) : undefined;
             const rG = graphRanks ? graphRanks.get(r) : undefined;
 
             if (rN !== undefined) rrfSum += wNeural / (RRF_K + rN);
             if (rL !== undefined) rrfSum += wLexical / (RRF_K + rL);
+            if (rB !== undefined) rrfSum += wBm25 / (RRF_K + rB);
             if (rF !== undefined) rrfSum += wFormula / (RRF_K + rF);
             if (rG !== undefined) rrfSum += wGraph / (RRF_K + rG);
 
@@ -1416,7 +2618,7 @@ class MathVaultSearchEngine {
             const basePeak = Math.min(1.0, r.score);
             const graphMicroBoost = r.score > 0.22 ? 0.025 * r.backlinkScore : 0;
 
-            let fused = 0.50 * rrfNorm + 0.50 * basePeak + graphMicroBoost;
+            let fused = 0.48 * rrfNorm + 0.52 * basePeak + graphMicroBoost;
             if (r.lexicalScore >= 0.99 || r.bestFormula >= 0.96) {
                 fused = Math.max(fused, 0.982 + 0.017 * rrfNorm);
             } else {
@@ -1425,12 +2627,18 @@ class MathVaultSearchEngine {
 
             r.rrfScore = rrfNorm;
             r.score = Math.min(0.999, fused);
-            if (r.chunk && r.chunkScore < 0.28) r.chunk = null;
+            if (r.chunk && r.chunkScore < 0.20) r.chunk = null;
             delete r.chunkFormula;
         }
 
         candidates.sort((a, b) => b.score - a.score);
-        return candidates.slice(0, topK);
+        const topResults = candidates.slice(0, topK);
+        for (const r of topResults) {
+            if (r.chunk && r.chunk.x) {
+                r.matchSnippet = extractMatchCenteredSnippet(r.chunk.x, qWords, 115);
+            }
+        }
+        return topResults;
     }
 }
 
@@ -1478,54 +2686,49 @@ function discoverVectorIndexDirectory(app, configuredFolder = "") {
     return null;
 }
 
-/**
- * Fast zero-I/O supplement of unindexed `.md` files using only Obsidian's in-RAM `metadataCache`.
- * Takes < 3ms even for thousands of files (no disk / iCloud reads).
- */
-function buildFastMetadataDeltaFromVault(app, options = {}, existingPathSet = null) {
-    const excludedFolder = String(options.templateFolder || "").trim().replace(/^\/+|\/+$/g, "");
-    const mdFiles = (app?.vault && typeof app.vault.getMarkdownFiles === "function")
-        ? app.vault.getMarkdownFiles()
-        : [];
+function isPathExcludedByTemplateFolder(filePath, templateFolder = "") {
+    const excluded = String(templateFolder || "").trim().replace(/^\/+|\/+$/g, "");
+    if (!excluded || !filePath) return false;
+    return filePath === excluded || filePath.startsWith(excluded + "/");
+}
 
-    const notes = [];
-    for (const file of mdFiles) {
-        if (!file || !file.path) continue;
-        if (excludedFolder && (file.path === excludedFolder || file.path.startsWith(excludedFolder + "/"))) {
-            continue;
-        }
-        if (existingPathSet && existingPathSet.has(file.path)) {
-            continue;
-        }
-        const cache = app?.metadataCache?.getFileCache?.(file) || {};
-        const fm = cache.frontmatter || {};
-        const aliases = flattenMetadataValues(fm.aliases ?? fm.alias);
-        const upVals = flattenMetadataValues(fm.up ?? fm.parent);
-        const headings = Array.isArray(cache.headings) ? cache.headings.map(h => h.heading || "").join(" ") : "";
+function buildNoteRecordFromParsed(file, rawMd, app) {
+    const cache = app?.metadataCache?.getFileCache?.(file) || {};
+    const fm = cache.frontmatter || {};
+    const aliases = flattenMetadataValues(fm.aliases ?? fm.alias);
+    const upVals = flattenMetadataValues(fm.up ?? fm.parent);
+    const parsed = parseMarkdownIntoChunksAndFormulas(rawMd, file.basename);
+    const mtimeSec = file.stat?.mtime ? Math.floor(file.stat.mtime / 1000) : undefined;
+    const sizeBytes = file.stat?.size;
 
-        notes.push({
+    return {
+        note: {
             p: file.path,
             b: file.basename,
             t: stripTimestampPrefix(file.basename),
             a: aliases,
             u: upVals,
-            f: "",
-            af: [],
-            s: headings.slice(0, 350)
-        });
-    }
-    return notes;
+            f: parsed.primaryFormula,
+            af: parsed.allFormulas,
+            s: parsed.summary,
+            m: mtimeSec,
+            z: sizeBytes
+        },
+        chunks: parsed.chunks
+    };
 }
 
 /**
- * Builds live note & chunk objects from `app.vault.getMarkdownFiles()` when no external
- * `vector_db` exists (reads files in parallel batches so I/O is non-blocking and fast).
+ * Builds live note & chunk objects from `app.vault.getMarkdownFiles()` (or a specific subset of files)
+ * in parallel batches so I/O is non-blocking and fast.
  */
-async function buildLiveNotesAndChunksFromVault(app, options = {}, existingPathSet = null) {
+async function buildLiveNotesAndChunksFromVault(app, options = {}, existingPathSet = null, explicitFiles = null) {
     const excludedFolder = String(options.templateFolder || "").trim().replace(/^\/+|\/+$/g, "");
-    const mdFiles = (app?.vault && typeof app.vault.getMarkdownFiles === "function")
-        ? app.vault.getMarkdownFiles()
-        : [];
+    const mdFiles = Array.isArray(explicitFiles)
+        ? explicitFiles
+        : ((app?.vault && typeof app.vault.getMarkdownFiles === "function")
+            ? app.vault.getMarkdownFiles()
+            : []);
 
     const readFn = typeof app?.vault?.cachedRead === "function"
         ? (f) => app.vault.cachedRead(f)
@@ -1534,7 +2737,8 @@ async function buildLiveNotesAndChunksFromVault(app, options = {}, existingPathS
     const targetFiles = [];
     for (const file of mdFiles) {
         if (!file || !file.path) continue;
-        if (excludedFolder && (file.path === excludedFolder || file.path.startsWith(excludedFolder + "/"))) {
+        if (file.extension && String(file.extension).toLowerCase() !== "md") continue;
+        if (isPathExcludedByTemplateFolder(file.path, excludedFolder)) {
             continue;
         }
         if (existingPathSet && existingPathSet.has(file.path)) {
@@ -1554,27 +2758,10 @@ async function buildLiveNotesAndChunksFromVault(app, options = {}, existingPathS
             : batch.map(() => "");
 
         for (let k = 0; k < batch.length; k++) {
-            const file = batch[k];
-            const rawMd = contents[k] || "";
-            const cache = app?.metadataCache?.getFileCache?.(file) || {};
-            const fm = cache.frontmatter || {};
-            const aliases = flattenMetadataValues(fm.aliases ?? fm.alias);
-            const upVals = flattenMetadataValues(fm.up ?? fm.parent);
-
-            const parsed = parseMarkdownIntoChunksAndFormulas(rawMd, file.basename);
+            const rec = buildNoteRecordFromParsed(batch[k], contents[k] || "", app);
             const noteIdx = notes.length;
-            notes.push({
-                p: file.path,
-                b: file.basename,
-                t: stripTimestampPrefix(file.basename),
-                a: aliases,
-                u: upVals,
-                f: parsed.primaryFormula,
-                af: parsed.allFormulas,
-                s: parsed.summary
-            });
-
-            for (const ch of parsed.chunks) {
+            notes.push(rec.note);
+            for (const ch of rec.chunks) {
                 chunks.push({
                     n: noteIdx,
                     h: ch.h,
@@ -1589,6 +2776,75 @@ async function buildLiveNotesAndChunksFromVault(app, options = {}, existingPathS
     return { notes, chunks };
 }
 
+/**
+ * Reconciles an already-loaded `MathVaultSearchEngine` (either prebuilt `vector_db` or live)
+ * against the current `app.vault.getMarkdownFiles()`:
+ * - Removes deleted/renamed-away paths immediately.
+ * - Re-reads & re-embeds (full chunks + formulas + BM25 + live neural vectors) any new or modified notes.
+ */
+async function reconcileEngineWithLiveVault(app, engine, options = {}) {
+    if (!engine || !app?.vault || typeof app.vault.getMarkdownFiles !== "function") {
+        return { addedOrUpdated: 0, removed: 0 };
+    }
+    const excludedFolder = String(options.templateFolder || "").trim().replace(/^\/+|\/+$/g, "");
+    const mdFiles = app.vault.getMarkdownFiles();
+    const liveFileMap = new Map();
+    for (const f of mdFiles) {
+        if (!f || !f.path) continue;
+        if (isPathExcludedByTemplateFolder(f.path, excludedFolder)) continue;
+        liveFileMap.set(f.path, f);
+    }
+
+    let removed = 0;
+    for (let i = 0; i < engine.notes.length; i++) {
+        const n = engine.notes[i];
+        if (!n || !n.p) continue;
+        if (!liveFileMap.has(n.p)) {
+            if (engine.removeNoteByPath(n.p, { rebuildIndex: false })) {
+                removed++;
+            }
+        }
+    }
+
+    const dirtyFiles = [];
+    for (const [relPath, file] of liveFileMap.entries()) {
+        const nIdx = engine._pathToNoteIdx.get(relPath);
+        if (nIdx === undefined || !engine.notes[nIdx]) {
+            dirtyFiles.push(file);
+            continue;
+        }
+        const prev = engine.notes[nIdx];
+        const curMtime = file.stat?.mtime ? Math.floor(file.stat.mtime / 1000) : undefined;
+        const curSize = file.stat?.size;
+        const mtimeChanged = (prev.m !== undefined && curMtime !== undefined && prev.m !== curMtime);
+        const sizeChanged = (prev.z !== undefined && curSize !== undefined && prev.z !== curSize);
+        if (mtimeChanged || sizeChanged) {
+            dirtyFiles.push(file);
+        }
+    }
+
+    if (dirtyFiles.length > 0) {
+        const delta = await buildLiveNotesAndChunksFromVault(app, options, null, dirtyFiles);
+        const chunksByLocal = new Map();
+        for (const ch of delta.chunks) {
+            if (!chunksByLocal.has(ch.n)) chunksByLocal.set(ch.n, []);
+            chunksByLocal.get(ch.n).push(ch);
+        }
+        for (let i = 0; i < delta.notes.length; i++) {
+            engine.upsertNoteRecord(delta.notes[i], chunksByLocal.get(i) || [], { rebuildIndex: false });
+        }
+    }
+
+    if (removed > 0 || dirtyFiles.length > 0) {
+        engine._compactDeletedTailChunks();
+        engine._prepareChunkAndNoteCaches();
+        engine._rebuildBm25Index();
+        engine._syncStandaloneVocabIdf();
+    }
+
+    return { addedOrUpdated: dirtyFiles.length, removed };
+}
+
 let cachedEngineState = {
     engine: null,
     metaIndex: null,
@@ -1596,26 +2852,209 @@ let cachedEngineState = {
     vaultId: null,
     noteCount: 0,
     builtAt: 0,
-    loadingPromise: null
+    metaDirty: false,
+    loadingPromise: null,
+    pendingDirtyPaths: new Set(),
+    pendingFlushPromise: null,
+    debounceTimer: null,
+    latestApp: null,
+    getOptionsFn: null
 };
+
+/**
+ * Flushes any queued live note modifications/creations immediately so search results
+ * reflect edits made even milliseconds before opening the search modal.
+ */
+async function flushPendingSearchUpdates(app, options = {}) {
+    if (cachedEngineState.debounceTimer) {
+        clearTimeout(cachedEngineState.debounceTimer);
+        cachedEngineState.debounceTimer = null;
+    }
+    if (cachedEngineState.pendingFlushPromise) {
+        try {
+            await cachedEngineState.pendingFlushPromise;
+        } catch (_) {}
+    }
+
+    const engine = cachedEngineState.engine;
+    const effectiveApp = app || cachedEngineState.latestApp;
+    if (!(engine instanceof MathVaultSearchEngine) || !effectiveApp?.vault) {
+        cachedEngineState.pendingDirtyPaths.clear();
+        return { updated: 0 };
+    }
+
+    const effectiveOpts = {
+        ...(typeof cachedEngineState.getOptionsFn === "function" ? cachedEngineState.getOptionsFn() : {}),
+        ...options
+    };
+
+    if (cachedEngineState.pendingDirtyPaths.size === 0) {
+        // Also detect unannounced external/mock vault additions, deletions or mtime changes
+        const rec = await reconcileEngineWithLiveVault(effectiveApp, engine, effectiveOpts);
+        if (rec.addedOrUpdated > 0 || rec.removed > 0 || cachedEngineState.metaDirty) {
+            cachedEngineState.backlinkScores = computeBacklinkGraphScores(effectiveApp);
+            engine.setBacklinkScores(cachedEngineState.backlinkScores);
+            cachedEngineState.metaIndex = buildLiveVaultMetadataIndex(effectiveApp, engine, effectiveOpts);
+            cachedEngineState.noteCount = typeof effectiveApp.vault.getMarkdownFiles === "function"
+                ? effectiveApp.vault.getMarkdownFiles().length
+                : cachedEngineState.noteCount;
+            cachedEngineState.builtAt = Date.now();
+            cachedEngineState.metaDirty = false;
+        }
+        return { updated: rec.addedOrUpdated + rec.removed };
+    }
+
+    const paths = Array.from(cachedEngineState.pendingDirtyPaths);
+    cachedEngineState.pendingDirtyPaths.clear();
+
+    const task = (async () => {
+        const filesToRead = [];
+        let changed = false;
+        for (const relPath of paths) {
+            if (isPathExcludedByTemplateFolder(relPath, effectiveOpts.templateFolder)) {
+                if (engine.removeNoteByPath(relPath, { rebuildIndex: false })) changed = true;
+                continue;
+            }
+            const f = typeof effectiveApp.vault.getAbstractFileByPath === "function"
+                ? effectiveApp.vault.getAbstractFileByPath(relPath)
+                : null;
+            if (!f || (f.children !== undefined)) {
+                if (engine.removeNoteByPath(relPath, { rebuildIndex: false })) changed = true;
+                continue;
+            }
+            if (!f.extension || String(f.extension).toLowerCase() === "md") {
+                filesToRead.push(f);
+            }
+        }
+
+        if (filesToRead.length > 0) {
+            const delta = await buildLiveNotesAndChunksFromVault(effectiveApp, effectiveOpts, null, filesToRead);
+            const chunksByLocal = new Map();
+            for (const ch of delta.chunks) {
+                if (!chunksByLocal.has(ch.n)) chunksByLocal.set(ch.n, []);
+                chunksByLocal.get(ch.n).push(ch);
+            }
+            for (let i = 0; i < delta.notes.length; i++) {
+                engine.upsertNoteRecord(delta.notes[i], chunksByLocal.get(i) || [], { rebuildIndex: false });
+                changed = true;
+            }
+        }
+
+        if (changed) {
+            engine._compactDeletedTailChunks();
+            engine._prepareChunkAndNoteCaches();
+            engine._rebuildBm25Index();
+            engine._syncStandaloneVocabIdf();
+        }
+
+        if (changed || cachedEngineState.metaDirty) {
+            cachedEngineState.backlinkScores = computeBacklinkGraphScores(effectiveApp);
+            engine.setBacklinkScores(cachedEngineState.backlinkScores);
+            cachedEngineState.metaIndex = buildLiveVaultMetadataIndex(effectiveApp, engine, effectiveOpts);
+            cachedEngineState.noteCount = typeof effectiveApp.vault.getMarkdownFiles === "function"
+                ? effectiveApp.vault.getMarkdownFiles().length
+                : cachedEngineState.noteCount;
+            cachedEngineState.builtAt = Date.now();
+            cachedEngineState.metaDirty = false;
+        }
+        return { updated: filesToRead.length };
+    })();
+
+    cachedEngineState.pendingFlushPromise = task;
+    try {
+        return await task;
+    } finally {
+        if (cachedEngineState.pendingFlushPromise === task) {
+            cachedEngineState.pendingFlushPromise = null;
+        }
+    }
+}
+
+/**
+ * Registers real-time Obsidian Vault & MetadataCache listeners via `plugin.registerEvent`
+ * so created, modified, renamed, and deleted notes are indexed automatically in the background.
+ */
+function registerSearchVaultEvents(plugin, getOptions = null) {
+    const app = plugin?.app;
+    if (!plugin || typeof plugin.registerEvent !== "function" || !app?.vault) return;
+
+    cachedEngineState.latestApp = app;
+    cachedEngineState.getOptionsFn = getOptions;
+
+    const isMdFile = (f) => Boolean(
+        f && typeof f.path === "string" && !f.children &&
+        (String(f.extension || "").toLowerCase() === "md" || /\.md$/i.test(f.path))
+    );
+
+    const scheduleFlush = (delayMs = 320) => {
+        if (cachedEngineState.debounceTimer) {
+            clearTimeout(cachedEngineState.debounceTimer);
+        }
+        cachedEngineState.debounceTimer = setTimeout(() => {
+            cachedEngineState.debounceTimer = null;
+            flushPendingSearchUpdates(app).catch(() => {});
+        }, delayMs);
+    };
+
+    const queueFile = (file, delayMs = 320) => {
+        if (!isMdFile(file)) return;
+        if (!(cachedEngineState.engine instanceof MathVaultSearchEngine)) return;
+        cachedEngineState.pendingDirtyPaths.add(file.path);
+        cachedEngineState.metaDirty = true;
+        scheduleFlush(delayMs);
+    };
+
+    const removePathImmediate = (oldPath) => {
+        if (!oldPath || !/\.md$/i.test(oldPath)) return;
+        cachedEngineState.pendingDirtyPaths.delete(oldPath);
+        if (cachedEngineState.engine instanceof MathVaultSearchEngine) {
+            if (cachedEngineState.engine.removeNoteByPath(oldPath, { rebuildIndex: true })) {
+                cachedEngineState.metaDirty = true;
+                cachedEngineState.noteCount = typeof app.vault.getMarkdownFiles === "function"
+                    ? app.vault.getMarkdownFiles().length
+                    : cachedEngineState.noteCount;
+            }
+        }
+    };
+
+    if (typeof app.vault.on === "function") {
+        plugin.registerEvent(app.vault.on("create", (file) => queueFile(file, 220)));
+        plugin.registerEvent(app.vault.on("modify", (file) => queueFile(file, 360)));
+        plugin.registerEvent(app.vault.on("delete", (file) => {
+            if (file && typeof file.path === "string") removePathImmediate(file.path);
+        }));
+        plugin.registerEvent(app.vault.on("rename", (file, oldPath) => {
+            if (typeof oldPath === "string") removePathImmediate(oldPath);
+            queueFile(file, 180);
+        }));
+    }
+
+    if (app.metadataCache && typeof app.metadataCache.on === "function") {
+        plugin.registerEvent(app.metadataCache.on("changed", (file) => queueFile(file, 300)));
+    }
+}
 
 function getCachedSearchBundleSync(app, options = {}) {
     if (options.forceReload) return null;
-    const mdCount = (app?.vault && typeof app.vault.getMarkdownFiles === "function")
-        ? app.vault.getMarkdownFiles().length
-        : 0;
     const vaultId = app?.vault?.getName ? app.vault.getName() : "default";
     if (
         cachedEngineState.engine instanceof MathVaultSearchEngine &&
         cachedEngineState.vaultId === vaultId &&
-        cachedEngineState.noteCount === mdCount
+        cachedEngineState.pendingDirtyPaths.size === 0
     ) {
-        // Refresh metadata index only if older than 20 seconds, else reuse immediately in 0ms
-        if (!cachedEngineState.metaIndex || (Date.now() - cachedEngineState.builtAt > 20000)) {
+        const mdCount = (app?.vault && typeof app.vault.getMarkdownFiles === "function")
+            ? app.vault.getMarkdownFiles().length
+            : 0;
+        // If file count shifted externally without Vault events (e.g. direct mock mutation), trigger async delta sync
+        if (cachedEngineState.noteCount !== mdCount) {
+            return null;
+        }
+        if (cachedEngineState.metaDirty || !cachedEngineState.metaIndex || (Date.now() - cachedEngineState.builtAt > 20000)) {
             cachedEngineState.backlinkScores = computeBacklinkGraphScores(app);
             cachedEngineState.engine.setBacklinkScores(cachedEngineState.backlinkScores);
             cachedEngineState.metaIndex = buildLiveVaultMetadataIndex(app, cachedEngineState.engine, options);
             cachedEngineState.builtAt = Date.now();
+            cachedEngineState.metaDirty = false;
         }
         return {
             engine: cachedEngineState.engine,
@@ -1626,9 +3065,19 @@ function getCachedSearchBundleSync(app, options = {}) {
 }
 
 async function getOrLoadSearchEngine(app, options = {}) {
-    const syncHit = getCachedSearchBundleSync(app, options);
-    if (syncHit) {
-        return syncHit.engine;
+    const vaultId = app?.vault?.getName ? app.vault.getName() : "default";
+
+    // Fast incremental reconciliation path if engine is already loaded for this vault!
+    if (
+        !options.forceReload &&
+        cachedEngineState.engine instanceof MathVaultSearchEngine &&
+        cachedEngineState.vaultId === vaultId
+    ) {
+        await flushPendingSearchUpdates(app, options);
+        if (!cachedEngineState.metaIndex) {
+            cachedEngineState.metaIndex = buildLiveVaultMetadataIndex(app, cachedEngineState.engine, options);
+        }
+        return cachedEngineState.engine;
     }
 
     if (!options.forceReload && cachedEngineState.loadingPromise) {
@@ -1639,7 +3088,6 @@ async function getOrLoadSearchEngine(app, options = {}) {
         const mdCount = (app?.vault && typeof app.vault.getMarkdownFiles === "function")
             ? app.vault.getMarkdownFiles().length
             : 0;
-        const vaultId = app?.vault?.getName ? app.vault.getName() : "default";
         const discovered = discoverVectorIndexDirectory(app, options.searchIndexFolder);
         let engine = null;
 
@@ -1675,12 +3123,8 @@ async function getOrLoadSearchEngine(app, options = {}) {
                 }
             }
 
-            // Supplement unindexed vault notes purely from RAM metadataCache (0 disk reads, <3ms!)
-            const indexedPaths = new Set((engine.notes || []).map(n => n?.p).filter(Boolean));
-            const fastDeltaNotes = buildFastMetadataDeltaFromVault(app, options, indexedPaths);
-            if (fastDeltaNotes.length > 0) {
-                engine.appendUnindexedLiveNotes(fastDeltaNotes, []);
-            }
+            // Reconcile full text, chunks, formulas, BM25 & live neural embeddings for all new/modified/deleted notes!
+            await reconcileEngineWithLiveVault(app, engine, options);
         } else {
             // Standalone Pure-JS Live Engine (parallel batched cachedRead)
             engine = new MathVaultSearchEngine(null, null);
@@ -1692,15 +3136,15 @@ async function getOrLoadSearchEngine(app, options = {}) {
         engine.setBacklinkScores(backlinkScores);
         const metaIndex = buildLiveVaultMetadataIndex(app, engine, options);
 
-        cachedEngineState = {
-            engine,
-            metaIndex,
-            backlinkScores,
-            vaultId,
-            noteCount: mdCount,
-            builtAt: Date.now(),
-            loadingPromise: null
-        };
+        cachedEngineState.engine = engine;
+        cachedEngineState.metaIndex = metaIndex;
+        cachedEngineState.backlinkScores = backlinkScores;
+        cachedEngineState.vaultId = vaultId;
+        cachedEngineState.noteCount = mdCount;
+        cachedEngineState.builtAt = Date.now();
+        cachedEngineState.metaDirty = false;
+        cachedEngineState.loadingPromise = null;
+        cachedEngineState.pendingDirtyPaths.clear();
         return engine;
     })();
 
@@ -1856,7 +3300,7 @@ function getNoteFullSearchTexts(note) {
         return { lower: note._fullText, fold: note._fullTextFold };
     }
     const chunkText = Array.isArray(note._chunks)
-        ? note._chunks.map(c => `${c.h || ""} ${c.x || ""}`).join(" ")
+        ? note._chunks.filter(c => c && !c._deleted).map(c => `${c.h || ""} ${c.x || ""}`).join(" ")
         : "";
     const lower = [
         note.t || "",
@@ -1864,6 +3308,7 @@ function getNoteFullSearchTexts(note) {
         (note.a || []).join(" "),
         note.s || "",
         note.f || "",
+        (note.af || []).join(" "),
         chunkText
     ].join(" ").toLowerCase();
     const fold = foldGermanText(lower, true);
@@ -3532,7 +4977,11 @@ function openHybridVectorSearchModal(app, engine, options = {}, tp = null) {
                     } else if (hasChunkPreview) {
                         const snipSpan = document.createElement("span");
                         snipSpan.style.cssText = "overflow: hidden; text-overflow: ellipsis; white-space: nowrap;";
-                        appendTextWithRenderedMath(snipSpan, item.chunk.x.replace(/\s+/g, " ").slice(0, 95), tp);
+                        appendTextWithRenderedMath(
+                            snipSpan,
+                            (item.matchSnippet || item.chunk.x).replace(/\s+/g, " ").slice(0, 115),
+                            tp
+                        );
                         subEl.appendChild(snipSpan);
                     }
 
@@ -3675,8 +5124,10 @@ function searchVault(tp, options = {}) {
             };
         }
 
-        // Interactive mode: open modal immediately (<1ms) using cached bundle if ready,
-        // or warming up asynchronously without blocking the UI!
+        // Interactive mode: flush any sub-second pending live edits, then open modal immediately!
+        if (cachedEngineState.pendingDirtyPaths.size > 0) {
+            await flushPendingSearchUpdates(app, options);
+        }
         const syncBundle = getCachedSearchBundleSync(app, options);
         const modalRes = await openHybridVectorSearchModal(
             app,
@@ -3738,3 +5189,10 @@ module.exports.extractQueryConstraints = extractQueryConstraints;
 module.exports.matchesRequiredTerm = matchesRequiredTerm;
 module.exports.getNoteFullSearchTexts = getNoteFullSearchTexts;
 module.exports.openHybridVectorSearchModal = openHybridVectorSearchModal;
+module.exports.decomposeGermanCompound = decomposeGermanCompound;
+module.exports.normalizeMathOperatorsAndDerivatives = normalizeMathOperatorsAndDerivatives;
+module.exports.extractFormulaAtoms = extractFormulaAtoms;
+module.exports.extractMatchCenteredSnippet = extractMatchCenteredSnippet;
+module.exports.reconcileEngineWithLiveVault = reconcileEngineWithLiveVault;
+module.exports.flushPendingSearchUpdates = flushPendingSearchUpdates;
+module.exports.registerSearchVaultEvents = registerSearchVaultEvents;
