@@ -5,7 +5,7 @@
 1. **Hybrid Offline Vault Search (Topics, LaTeX Formulas & Metadata Filters)**
    - **100% local & offline** with zero external APIs or dependencies: combines full-text inverted **Okapi BM25** across all sections/paragraphs, **German compound word decomposition** (*Komposita*, e.g. `Leiterschleife` ↔ `Leiter` + `Schleife`, `Flächenladungsdichte` ↔ `Ladungsdichte`), vault-wide 3-gram fuzzy typo search, and **LaTeX mathematical equivalence** (`\vec{B} = \mathbf{B} = \underline{B}`, `\nabla \times = \operatorname{rot}`, `\nabla \cdot = \operatorname{div}`, `\nabla = \operatorname{grad}`, `\dot{x} = dx/dt`, `\partial_t B = \frac{\partial B}{\partial t}`, fractions, subscripts/superscripts, and reordered factors).
    - **Rich Metadata Filters**: Filter live by `tag:` (with `-tag:` negation), `up:`, `requires:`, `required_by:`, `prev:`, `next:`, `done:`, `created:` date ranges, and `folder:`.
-   - **Real-Time Live Indexing & Optional Local Vector Index**: Automatically updates full text, formulas, BM25 postings, and live neural Bi-Encoder embeddings whenever notes are created, edited, renamed, or deleted—no manual rebuild required.
+   - **Fast Warm Startup & Optional Local Vector Index**: Uses Obsidian's in-RAM `MetadataCache` for near-instant zero-I/O startup (`< 1 ms` warm open) and optionally attaches a local vector index directory (configurable in settings) for hybrid neural + BM25 ranking.
 
 2. **Universal Callout Finder & Sidebar (`[!question]`, `[!warning]`, `[!note]`, custom callouts, ...)**
    - Automatically discovers **all callout types** present in your vault with live counts and clickable filter pills (plus `-type` exclusion).

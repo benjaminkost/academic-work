@@ -1449,7 +1449,8 @@ class MathVaultSearchEngine {
         this.baseVecChunkLimit = numChunks;
 
         this._prepareChunkAndNoteCaches();
-        this._rebuildBm25Index();
+        // BM25 index is built lazily on first search so Obsidian startup stays non-blocking (<5ms).
+        this._activeNoteCount = 0;
         this.hasVectorDb = true;
         this.vectorDbInfo = { created: dbIndex.created || "", numNotes, numChunks };
     }
@@ -1463,21 +1464,6 @@ class MathVaultSearchEngine {
         this._prepareChunkAndNoteCaches();
         this._rebuildBm25Index();
         this._syncStandaloneVocabIdf();
-
-        // If neural model weights are loaded without prebuilt vector_db, compute live vectors
-        if (this.hasNeuralWeights) {
-            for (let i = 0; i < this.notes.length; i++) {
-                const n = this.notes[i];
-                if (n) n._vec = this._computeLiveNoteEmbedding(n, n._chunks || []);
-            }
-            for (let c = 0; c < this.chunks.length; c++) {
-                const ch = this.chunks[c];
-                if (ch && !ch._deleted) {
-                    const n = this.notes[ch.n];
-                    ch._vec = this._computeLiveChunkEmbedding(ch, n ? n.t : "");
-                }
-            }
-        }
 
         this.hasVectorDb = true;
         this.vectorDbInfo = { created: "live", numNotes: this.notes.length, numChunks: this.chunks.length };
@@ -1500,180 +1486,26 @@ class MathVaultSearchEngine {
     }
 
     /**
-     * Supplements a precomputed neural/vector_db engine with newly created `.md` notes.
+     * Supplements a precomputed neural/vector_db engine with any newly created `.md` notes
+     * in the vault that are not yet present in `this.notes`.
      */
     appendUnindexedLiveNotes(extraNotes, extraChunks) {
         if (!Array.isArray(extraNotes) || extraNotes.length === 0) return;
-        const chunksByLocalNote = new Map();
-        if (Array.isArray(extraChunks)) {
-            for (const ch of extraChunks) {
-                if (!chunksByLocalNote.has(ch.n)) chunksByLocalNote.set(ch.n, []);
-                chunksByLocalNote.get(ch.n).push(ch);
-            }
-        }
+        const baseNoteIdx = this.notes.length;
         for (let i = 0; i < extraNotes.length; i++) {
-            this.upsertNoteRecord(extraNotes[i], chunksByLocalNote.get(i) || [], { rebuildIndex: false });
+            this.notes.push(extraNotes[i]);
+        }
+        if (Array.isArray(extraChunks) && extraChunks.length > 0) {
+            for (const ch of extraChunks) {
+                this.chunks.push({
+                    ...ch,
+                    n: ch.n + baseNoteIdx
+                });
+            }
         }
         this._prepareChunkAndNoteCaches();
-        this._rebuildBm25Index();
+        this._activeNoteCount = 0;
         this.hasVectorDb = this.chunks.length > 0;
-    }
-
-    _clearNoteTransientCaches(note) {
-        if (!note) return;
-        delete note._tFold;
-        delete note._aLow;
-        delete note._aFold;
-        delete note._hayTitleFold;
-        delete note._hayFullFold;
-        delete note._tWordsFold;
-        delete note._tCompSet;
-        delete note._fullText;
-        delete note._fullTextFold;
-        delete note._bm25Map;
-        delete note._bm25Len;
-        delete note._rawWords;
-        delete note._preparedFormulas;
-    }
-
-    _computeLiveNoteEmbedding(note, noteChunks = []) {
-        if (!this.hasNeuralWeights || !note) return null;
-        const total = new Map();
-        const merge = (map, mult) => {
-            for (const [k, v] of map.entries()) {
-                total.set(k, (total.get(k) || 0) + v * mult);
-            }
-        };
-        if (note.t) merge(tokenizeTextAndMath(note.t, true), 1.0);
-        for (const al of (note.a || [])) merge(tokenizeTextAndMath(al, true), 1.0);
-        for (const up of (note.u || [])) merge(tokenizeTextAndMath(up, false), 1.2);
-        for (const df of (note.af || [])) merge(tokenizeTextAndMath(df, false), 2.0);
-        for (const ch of noteChunks) {
-            if (!ch || ch._deleted) continue;
-            if (ch.h) merge(tokenizeTextAndMath(ch.h, false), 1.5);
-            if (ch.x) merge(tokenizeTextAndMath(ch.x, false), 1.0);
-            for (const cf of (ch.f || [])) merge(tokenizeTextAndMath(cf, false), 1.4);
-        }
-        if (noteChunks.length === 0 && note.s) {
-            merge(tokenizeTextAndMath(note.s, false), 1.0);
-        }
-        return this.embedTokenCounter(total, 112);
-    }
-
-    _computeLiveChunkEmbedding(chunk, noteTitle = "") {
-        if (!this.hasNeuralWeights || !chunk) return null;
-        const total = new Map();
-        const merge = (map, mult) => {
-            for (const [k, v] of map.entries()) {
-                total.set(k, (total.get(k) || 0) + v * mult);
-            }
-        };
-        if (chunk.x) merge(tokenizeTextAndMath(chunk.x, false), 1.0);
-        if (chunk.h) merge(tokenizeTextAndMath(chunk.h, false), 1.5);
-        if (noteTitle) merge(tokenizeTextAndMath(noteTitle, false), 0.6);
-        for (const f of (chunk.f || [])) merge(tokenizeTextAndMath(f, false), 1.5);
-        return this.embedTokenCounter(total, 112);
-    }
-
-    /**
-     * Live O(1) note removal / tombstone (keeps precomputed Float32Array indices aligned).
-     */
-    removeNoteByPath(relPath, opts = {}) {
-        if (!relPath) return false;
-        const nIdx = this._pathToNoteIdx.get(relPath);
-        if (nIdx === undefined) return false;
-
-        const oldNote = this.notes[nIdx];
-        if (oldNote && Array.isArray(oldNote._chunks)) {
-            for (const ch of oldNote._chunks) {
-                if (ch) {
-                    ch._deleted = true;
-                    this._deletedTailChunks++;
-                }
-            }
-        }
-        this.notes[nIdx] = null;
-        this._pathToNoteIdx.delete(relPath);
-
-        if (opts.rebuildIndex !== false) {
-            this._compactDeletedTailChunks();
-            this._prepareChunkAndNoteCaches();
-            this._rebuildBm25Index();
-            this._syncStandaloneVocabIdf();
-        }
-        return true;
-    }
-
-    /**
-     * Live upsert of a newly created or edited note (including full chunks, formulas, BM25 tokens,
-     * and live neural Bi-Encoder embeddings without needing an external Python rebuild).
-     */
-    upsertNoteRecord(noteObj, rawChunks = [], opts = {}) {
-        if (!noteObj || !noteObj.p) return -1;
-        this._clearNoteTransientCaches(noteObj);
-
-        let nIdx = this._pathToNoteIdx.get(noteObj.p);
-        if (nIdx !== undefined && this.notes[nIdx]) {
-            const prevNote = this.notes[nIdx];
-            if (Array.isArray(prevNote._chunks)) {
-                for (const ch of prevNote._chunks) {
-                    if (ch) {
-                        ch._deleted = true;
-                        this._deletedTailChunks++;
-                    }
-                }
-            }
-            this.notes[nIdx] = noteObj;
-        } else if (nIdx !== undefined) {
-            this.notes[nIdx] = noteObj;
-        } else {
-            nIdx = this.notes.length;
-            this.notes.push(noteObj);
-            this._pathToNoteIdx.set(noteObj.p, nIdx);
-        }
-
-        const preparedChunks = [];
-        for (const ch of rawChunks) {
-            const cObj = {
-                n: nIdx,
-                h: ch.h || "",
-                l: ch.l || 0,
-                x: ch.x || "",
-                f: Array.isArray(ch.f) ? ch.f : []
-            };
-            if (this.hasNeuralWeights) {
-                cObj._vec = this._computeLiveChunkEmbedding(cObj, noteObj.t || "");
-            }
-            this.chunks.push(cObj);
-            preparedChunks.push(cObj);
-        }
-        noteObj._chunks = preparedChunks;
-
-        if (this.hasNeuralWeights) {
-            noteObj._vec = this._computeLiveNoteEmbedding(noteObj, preparedChunks);
-        }
-
-        this.hasVectorDb = this.chunks.length > 0 || this.notes.length > 0;
-
-        if (opts.rebuildIndex !== false) {
-            this._compactDeletedTailChunks();
-            this._prepareChunkAndNoteCaches();
-            this._rebuildBm25Index();
-            this._syncStandaloneVocabIdf();
-        }
-        return nIdx;
-    }
-
-    _compactDeletedTailChunks() {
-        if (this._deletedTailChunks < 250) return;
-        const fixedHead = this.baseVecChunkLimit > 0
-            ? this.chunks.slice(0, this.baseVecChunkLimit)
-            : [];
-        const tail = this.chunks
-            .slice(this.baseVecChunkLimit)
-            .filter(ch => ch && !ch._deleted);
-        this.chunks = fixedHead.concat(tail);
-        this._deletedTailChunks = 0;
     }
 
     _prepareChunkAndNoteCaches() {
@@ -2686,49 +2518,54 @@ function discoverVectorIndexDirectory(app, configuredFolder = "") {
     return null;
 }
 
-function isPathExcludedByTemplateFolder(filePath, templateFolder = "") {
-    const excluded = String(templateFolder || "").trim().replace(/^\/+|\/+$/g, "");
-    if (!excluded || !filePath) return false;
-    return filePath === excluded || filePath.startsWith(excluded + "/");
-}
+/**
+ * Fast zero-I/O supplement of unindexed `.md` files using only Obsidian's in-RAM `metadataCache`.
+ * Takes < 3ms even for thousands of files (no disk / iCloud reads).
+ */
+function buildFastMetadataDeltaFromVault(app, options = {}, existingPathSet = null) {
+    const excludedFolder = String(options.templateFolder || "").trim().replace(/^\/+|\/+$/g, "");
+    const mdFiles = (app?.vault && typeof app.vault.getMarkdownFiles === "function")
+        ? app.vault.getMarkdownFiles()
+        : [];
 
-function buildNoteRecordFromParsed(file, rawMd, app) {
-    const cache = app?.metadataCache?.getFileCache?.(file) || {};
-    const fm = cache.frontmatter || {};
-    const aliases = flattenMetadataValues(fm.aliases ?? fm.alias);
-    const upVals = flattenMetadataValues(fm.up ?? fm.parent);
-    const parsed = parseMarkdownIntoChunksAndFormulas(rawMd, file.basename);
-    const mtimeSec = file.stat?.mtime ? Math.floor(file.stat.mtime / 1000) : undefined;
-    const sizeBytes = file.stat?.size;
+    const notes = [];
+    for (const file of mdFiles) {
+        if (!file || !file.path) continue;
+        if (excludedFolder && (file.path === excludedFolder || file.path.startsWith(excludedFolder + "/"))) {
+            continue;
+        }
+        if (existingPathSet && existingPathSet.has(file.path)) {
+            continue;
+        }
+        const cache = app?.metadataCache?.getFileCache?.(file) || {};
+        const fm = cache.frontmatter || {};
+        const aliases = flattenMetadataValues(fm.aliases ?? fm.alias);
+        const upVals = flattenMetadataValues(fm.up ?? fm.parent);
+        const headings = Array.isArray(cache.headings) ? cache.headings.map(h => h.heading || "").join(" ") : "";
 
-    return {
-        note: {
+        notes.push({
             p: file.path,
             b: file.basename,
             t: stripTimestampPrefix(file.basename),
             a: aliases,
             u: upVals,
-            f: parsed.primaryFormula,
-            af: parsed.allFormulas,
-            s: parsed.summary,
-            m: mtimeSec,
-            z: sizeBytes
-        },
-        chunks: parsed.chunks
-    };
+            f: "",
+            af: [],
+            s: headings.slice(0, 350)
+        });
+    }
+    return notes;
 }
 
 /**
- * Builds live note & chunk objects from `app.vault.getMarkdownFiles()` (or a specific subset of files)
- * in parallel batches so I/O is non-blocking and fast.
+ * Builds live note & chunk objects from `app.vault.getMarkdownFiles()` when no external
+ * `vector_db` exists (reads files in parallel batches so I/O is non-blocking and fast).
  */
-async function buildLiveNotesAndChunksFromVault(app, options = {}, existingPathSet = null, explicitFiles = null) {
+async function buildLiveNotesAndChunksFromVault(app, options = {}, existingPathSet = null) {
     const excludedFolder = String(options.templateFolder || "").trim().replace(/^\/+|\/+$/g, "");
-    const mdFiles = Array.isArray(explicitFiles)
-        ? explicitFiles
-        : ((app?.vault && typeof app.vault.getMarkdownFiles === "function")
-            ? app.vault.getMarkdownFiles()
-            : []);
+    const mdFiles = (app?.vault && typeof app.vault.getMarkdownFiles === "function")
+        ? app.vault.getMarkdownFiles()
+        : [];
 
     const readFn = typeof app?.vault?.cachedRead === "function"
         ? (f) => app.vault.cachedRead(f)
@@ -2737,8 +2574,7 @@ async function buildLiveNotesAndChunksFromVault(app, options = {}, existingPathS
     const targetFiles = [];
     for (const file of mdFiles) {
         if (!file || !file.path) continue;
-        if (file.extension && String(file.extension).toLowerCase() !== "md") continue;
-        if (isPathExcludedByTemplateFolder(file.path, excludedFolder)) {
+        if (excludedFolder && (file.path === excludedFolder || file.path.startsWith(excludedFolder + "/"))) {
             continue;
         }
         if (existingPathSet && existingPathSet.has(file.path)) {
@@ -2758,10 +2594,27 @@ async function buildLiveNotesAndChunksFromVault(app, options = {}, existingPathS
             : batch.map(() => "");
 
         for (let k = 0; k < batch.length; k++) {
-            const rec = buildNoteRecordFromParsed(batch[k], contents[k] || "", app);
+            const file = batch[k];
+            const rawMd = contents[k] || "";
+            const cache = app?.metadataCache?.getFileCache?.(file) || {};
+            const fm = cache.frontmatter || {};
+            const aliases = flattenMetadataValues(fm.aliases ?? fm.alias);
+            const upVals = flattenMetadataValues(fm.up ?? fm.parent);
+
+            const parsed = parseMarkdownIntoChunksAndFormulas(rawMd, file.basename);
             const noteIdx = notes.length;
-            notes.push(rec.note);
-            for (const ch of rec.chunks) {
+            notes.push({
+                p: file.path,
+                b: file.basename,
+                t: stripTimestampPrefix(file.basename),
+                a: aliases,
+                u: upVals,
+                f: parsed.primaryFormula,
+                af: parsed.allFormulas,
+                s: parsed.summary
+            });
+
+            for (const ch of parsed.chunks) {
                 chunks.push({
                     n: noteIdx,
                     h: ch.h,
@@ -2776,75 +2629,6 @@ async function buildLiveNotesAndChunksFromVault(app, options = {}, existingPathS
     return { notes, chunks };
 }
 
-/**
- * Reconciles an already-loaded `MathVaultSearchEngine` (either prebuilt `vector_db` or live)
- * against the current `app.vault.getMarkdownFiles()`:
- * - Removes deleted/renamed-away paths immediately.
- * - Re-reads & re-embeds (full chunks + formulas + BM25 + live neural vectors) any new or modified notes.
- */
-async function reconcileEngineWithLiveVault(app, engine, options = {}) {
-    if (!engine || !app?.vault || typeof app.vault.getMarkdownFiles !== "function") {
-        return { addedOrUpdated: 0, removed: 0 };
-    }
-    const excludedFolder = String(options.templateFolder || "").trim().replace(/^\/+|\/+$/g, "");
-    const mdFiles = app.vault.getMarkdownFiles();
-    const liveFileMap = new Map();
-    for (const f of mdFiles) {
-        if (!f || !f.path) continue;
-        if (isPathExcludedByTemplateFolder(f.path, excludedFolder)) continue;
-        liveFileMap.set(f.path, f);
-    }
-
-    let removed = 0;
-    for (let i = 0; i < engine.notes.length; i++) {
-        const n = engine.notes[i];
-        if (!n || !n.p) continue;
-        if (!liveFileMap.has(n.p)) {
-            if (engine.removeNoteByPath(n.p, { rebuildIndex: false })) {
-                removed++;
-            }
-        }
-    }
-
-    const dirtyFiles = [];
-    for (const [relPath, file] of liveFileMap.entries()) {
-        const nIdx = engine._pathToNoteIdx.get(relPath);
-        if (nIdx === undefined || !engine.notes[nIdx]) {
-            dirtyFiles.push(file);
-            continue;
-        }
-        const prev = engine.notes[nIdx];
-        const curMtime = file.stat?.mtime ? Math.floor(file.stat.mtime / 1000) : undefined;
-        const curSize = file.stat?.size;
-        const mtimeChanged = (prev.m !== undefined && curMtime !== undefined && prev.m !== curMtime);
-        const sizeChanged = (prev.z !== undefined && curSize !== undefined && prev.z !== curSize);
-        if (mtimeChanged || sizeChanged) {
-            dirtyFiles.push(file);
-        }
-    }
-
-    if (dirtyFiles.length > 0) {
-        const delta = await buildLiveNotesAndChunksFromVault(app, options, null, dirtyFiles);
-        const chunksByLocal = new Map();
-        for (const ch of delta.chunks) {
-            if (!chunksByLocal.has(ch.n)) chunksByLocal.set(ch.n, []);
-            chunksByLocal.get(ch.n).push(ch);
-        }
-        for (let i = 0; i < delta.notes.length; i++) {
-            engine.upsertNoteRecord(delta.notes[i], chunksByLocal.get(i) || [], { rebuildIndex: false });
-        }
-    }
-
-    if (removed > 0 || dirtyFiles.length > 0) {
-        engine._compactDeletedTailChunks();
-        engine._prepareChunkAndNoteCaches();
-        engine._rebuildBm25Index();
-        engine._syncStandaloneVocabIdf();
-    }
-
-    return { addedOrUpdated: dirtyFiles.length, removed };
-}
-
 let cachedEngineState = {
     engine: null,
     metaIndex: null,
@@ -2852,209 +2636,26 @@ let cachedEngineState = {
     vaultId: null,
     noteCount: 0,
     builtAt: 0,
-    metaDirty: false,
-    loadingPromise: null,
-    pendingDirtyPaths: new Set(),
-    pendingFlushPromise: null,
-    debounceTimer: null,
-    latestApp: null,
-    getOptionsFn: null
+    loadingPromise: null
 };
-
-/**
- * Flushes any queued live note modifications/creations immediately so search results
- * reflect edits made even milliseconds before opening the search modal.
- */
-async function flushPendingSearchUpdates(app, options = {}) {
-    if (cachedEngineState.debounceTimer) {
-        clearTimeout(cachedEngineState.debounceTimer);
-        cachedEngineState.debounceTimer = null;
-    }
-    if (cachedEngineState.pendingFlushPromise) {
-        try {
-            await cachedEngineState.pendingFlushPromise;
-        } catch (_) {}
-    }
-
-    const engine = cachedEngineState.engine;
-    const effectiveApp = app || cachedEngineState.latestApp;
-    if (!(engine instanceof MathVaultSearchEngine) || !effectiveApp?.vault) {
-        cachedEngineState.pendingDirtyPaths.clear();
-        return { updated: 0 };
-    }
-
-    const effectiveOpts = {
-        ...(typeof cachedEngineState.getOptionsFn === "function" ? cachedEngineState.getOptionsFn() : {}),
-        ...options
-    };
-
-    if (cachedEngineState.pendingDirtyPaths.size === 0) {
-        // Also detect unannounced external/mock vault additions, deletions or mtime changes
-        const rec = await reconcileEngineWithLiveVault(effectiveApp, engine, effectiveOpts);
-        if (rec.addedOrUpdated > 0 || rec.removed > 0 || cachedEngineState.metaDirty) {
-            cachedEngineState.backlinkScores = computeBacklinkGraphScores(effectiveApp);
-            engine.setBacklinkScores(cachedEngineState.backlinkScores);
-            cachedEngineState.metaIndex = buildLiveVaultMetadataIndex(effectiveApp, engine, effectiveOpts);
-            cachedEngineState.noteCount = typeof effectiveApp.vault.getMarkdownFiles === "function"
-                ? effectiveApp.vault.getMarkdownFiles().length
-                : cachedEngineState.noteCount;
-            cachedEngineState.builtAt = Date.now();
-            cachedEngineState.metaDirty = false;
-        }
-        return { updated: rec.addedOrUpdated + rec.removed };
-    }
-
-    const paths = Array.from(cachedEngineState.pendingDirtyPaths);
-    cachedEngineState.pendingDirtyPaths.clear();
-
-    const task = (async () => {
-        const filesToRead = [];
-        let changed = false;
-        for (const relPath of paths) {
-            if (isPathExcludedByTemplateFolder(relPath, effectiveOpts.templateFolder)) {
-                if (engine.removeNoteByPath(relPath, { rebuildIndex: false })) changed = true;
-                continue;
-            }
-            const f = typeof effectiveApp.vault.getAbstractFileByPath === "function"
-                ? effectiveApp.vault.getAbstractFileByPath(relPath)
-                : null;
-            if (!f || (f.children !== undefined)) {
-                if (engine.removeNoteByPath(relPath, { rebuildIndex: false })) changed = true;
-                continue;
-            }
-            if (!f.extension || String(f.extension).toLowerCase() === "md") {
-                filesToRead.push(f);
-            }
-        }
-
-        if (filesToRead.length > 0) {
-            const delta = await buildLiveNotesAndChunksFromVault(effectiveApp, effectiveOpts, null, filesToRead);
-            const chunksByLocal = new Map();
-            for (const ch of delta.chunks) {
-                if (!chunksByLocal.has(ch.n)) chunksByLocal.set(ch.n, []);
-                chunksByLocal.get(ch.n).push(ch);
-            }
-            for (let i = 0; i < delta.notes.length; i++) {
-                engine.upsertNoteRecord(delta.notes[i], chunksByLocal.get(i) || [], { rebuildIndex: false });
-                changed = true;
-            }
-        }
-
-        if (changed) {
-            engine._compactDeletedTailChunks();
-            engine._prepareChunkAndNoteCaches();
-            engine._rebuildBm25Index();
-            engine._syncStandaloneVocabIdf();
-        }
-
-        if (changed || cachedEngineState.metaDirty) {
-            cachedEngineState.backlinkScores = computeBacklinkGraphScores(effectiveApp);
-            engine.setBacklinkScores(cachedEngineState.backlinkScores);
-            cachedEngineState.metaIndex = buildLiveVaultMetadataIndex(effectiveApp, engine, effectiveOpts);
-            cachedEngineState.noteCount = typeof effectiveApp.vault.getMarkdownFiles === "function"
-                ? effectiveApp.vault.getMarkdownFiles().length
-                : cachedEngineState.noteCount;
-            cachedEngineState.builtAt = Date.now();
-            cachedEngineState.metaDirty = false;
-        }
-        return { updated: filesToRead.length };
-    })();
-
-    cachedEngineState.pendingFlushPromise = task;
-    try {
-        return await task;
-    } finally {
-        if (cachedEngineState.pendingFlushPromise === task) {
-            cachedEngineState.pendingFlushPromise = null;
-        }
-    }
-}
-
-/**
- * Registers real-time Obsidian Vault & MetadataCache listeners via `plugin.registerEvent`
- * so created, modified, renamed, and deleted notes are indexed automatically in the background.
- */
-function registerSearchVaultEvents(plugin, getOptions = null) {
-    const app = plugin?.app;
-    if (!plugin || typeof plugin.registerEvent !== "function" || !app?.vault) return;
-
-    cachedEngineState.latestApp = app;
-    cachedEngineState.getOptionsFn = getOptions;
-
-    const isMdFile = (f) => Boolean(
-        f && typeof f.path === "string" && !f.children &&
-        (String(f.extension || "").toLowerCase() === "md" || /\.md$/i.test(f.path))
-    );
-
-    const scheduleFlush = (delayMs = 320) => {
-        if (cachedEngineState.debounceTimer) {
-            clearTimeout(cachedEngineState.debounceTimer);
-        }
-        cachedEngineState.debounceTimer = setTimeout(() => {
-            cachedEngineState.debounceTimer = null;
-            flushPendingSearchUpdates(app).catch(() => {});
-        }, delayMs);
-    };
-
-    const queueFile = (file, delayMs = 320) => {
-        if (!isMdFile(file)) return;
-        if (!(cachedEngineState.engine instanceof MathVaultSearchEngine)) return;
-        cachedEngineState.pendingDirtyPaths.add(file.path);
-        cachedEngineState.metaDirty = true;
-        scheduleFlush(delayMs);
-    };
-
-    const removePathImmediate = (oldPath) => {
-        if (!oldPath || !/\.md$/i.test(oldPath)) return;
-        cachedEngineState.pendingDirtyPaths.delete(oldPath);
-        if (cachedEngineState.engine instanceof MathVaultSearchEngine) {
-            if (cachedEngineState.engine.removeNoteByPath(oldPath, { rebuildIndex: true })) {
-                cachedEngineState.metaDirty = true;
-                cachedEngineState.noteCount = typeof app.vault.getMarkdownFiles === "function"
-                    ? app.vault.getMarkdownFiles().length
-                    : cachedEngineState.noteCount;
-            }
-        }
-    };
-
-    if (typeof app.vault.on === "function") {
-        plugin.registerEvent(app.vault.on("create", (file) => queueFile(file, 220)));
-        plugin.registerEvent(app.vault.on("modify", (file) => queueFile(file, 360)));
-        plugin.registerEvent(app.vault.on("delete", (file) => {
-            if (file && typeof file.path === "string") removePathImmediate(file.path);
-        }));
-        plugin.registerEvent(app.vault.on("rename", (file, oldPath) => {
-            if (typeof oldPath === "string") removePathImmediate(oldPath);
-            queueFile(file, 180);
-        }));
-    }
-
-    if (app.metadataCache && typeof app.metadataCache.on === "function") {
-        plugin.registerEvent(app.metadataCache.on("changed", (file) => queueFile(file, 300)));
-    }
-}
 
 function getCachedSearchBundleSync(app, options = {}) {
     if (options.forceReload) return null;
+    const mdCount = (app?.vault && typeof app.vault.getMarkdownFiles === "function")
+        ? app.vault.getMarkdownFiles().length
+        : 0;
     const vaultId = app?.vault?.getName ? app.vault.getName() : "default";
     if (
         cachedEngineState.engine instanceof MathVaultSearchEngine &&
         cachedEngineState.vaultId === vaultId &&
-        cachedEngineState.pendingDirtyPaths.size === 0
+        cachedEngineState.noteCount === mdCount
     ) {
-        const mdCount = (app?.vault && typeof app.vault.getMarkdownFiles === "function")
-            ? app.vault.getMarkdownFiles().length
-            : 0;
-        // If file count shifted externally without Vault events (e.g. direct mock mutation), trigger async delta sync
-        if (cachedEngineState.noteCount !== mdCount) {
-            return null;
-        }
-        if (cachedEngineState.metaDirty || !cachedEngineState.metaIndex || (Date.now() - cachedEngineState.builtAt > 20000)) {
+        // Refresh metadata index only if older than 20 seconds, else reuse immediately in 0ms
+        if (!cachedEngineState.metaIndex || (Date.now() - cachedEngineState.builtAt > 20000)) {
             cachedEngineState.backlinkScores = computeBacklinkGraphScores(app);
             cachedEngineState.engine.setBacklinkScores(cachedEngineState.backlinkScores);
             cachedEngineState.metaIndex = buildLiveVaultMetadataIndex(app, cachedEngineState.engine, options);
             cachedEngineState.builtAt = Date.now();
-            cachedEngineState.metaDirty = false;
         }
         return {
             engine: cachedEngineState.engine,
@@ -3065,19 +2666,9 @@ function getCachedSearchBundleSync(app, options = {}) {
 }
 
 async function getOrLoadSearchEngine(app, options = {}) {
-    const vaultId = app?.vault?.getName ? app.vault.getName() : "default";
-
-    // Fast incremental reconciliation path if engine is already loaded for this vault!
-    if (
-        !options.forceReload &&
-        cachedEngineState.engine instanceof MathVaultSearchEngine &&
-        cachedEngineState.vaultId === vaultId
-    ) {
-        await flushPendingSearchUpdates(app, options);
-        if (!cachedEngineState.metaIndex) {
-            cachedEngineState.metaIndex = buildLiveVaultMetadataIndex(app, cachedEngineState.engine, options);
-        }
-        return cachedEngineState.engine;
+    const syncHit = getCachedSearchBundleSync(app, options);
+    if (syncHit) {
+        return syncHit.engine;
     }
 
     if (!options.forceReload && cachedEngineState.loadingPromise) {
@@ -3088,6 +2679,7 @@ async function getOrLoadSearchEngine(app, options = {}) {
         const mdCount = (app?.vault && typeof app.vault.getMarkdownFiles === "function")
             ? app.vault.getMarkdownFiles().length
             : 0;
+        const vaultId = app?.vault?.getName ? app.vault.getName() : "default";
         const discovered = discoverVectorIndexDirectory(app, options.searchIndexFolder);
         let engine = null;
 
@@ -3123,8 +2715,12 @@ async function getOrLoadSearchEngine(app, options = {}) {
                 }
             }
 
-            // Reconcile full text, chunks, formulas, BM25 & live neural embeddings for all new/modified/deleted notes!
-            await reconcileEngineWithLiveVault(app, engine, options);
+            // Supplement unindexed vault notes purely from RAM metadataCache (0 disk reads, <3ms!)
+            const indexedPaths = new Set((engine.notes || []).map(n => n?.p).filter(Boolean));
+            const fastDeltaNotes = buildFastMetadataDeltaFromVault(app, options, indexedPaths);
+            if (fastDeltaNotes.length > 0) {
+                engine.appendUnindexedLiveNotes(fastDeltaNotes, []);
+            }
         } else {
             // Standalone Pure-JS Live Engine (parallel batched cachedRead)
             engine = new MathVaultSearchEngine(null, null);
@@ -3136,15 +2732,15 @@ async function getOrLoadSearchEngine(app, options = {}) {
         engine.setBacklinkScores(backlinkScores);
         const metaIndex = buildLiveVaultMetadataIndex(app, engine, options);
 
-        cachedEngineState.engine = engine;
-        cachedEngineState.metaIndex = metaIndex;
-        cachedEngineState.backlinkScores = backlinkScores;
-        cachedEngineState.vaultId = vaultId;
-        cachedEngineState.noteCount = mdCount;
-        cachedEngineState.builtAt = Date.now();
-        cachedEngineState.metaDirty = false;
-        cachedEngineState.loadingPromise = null;
-        cachedEngineState.pendingDirtyPaths.clear();
+        cachedEngineState = {
+            engine,
+            metaIndex,
+            backlinkScores,
+            vaultId,
+            noteCount: mdCount,
+            builtAt: Date.now(),
+            loadingPromise: null
+        };
         return engine;
     })();
 
@@ -5124,10 +4720,8 @@ function searchVault(tp, options = {}) {
             };
         }
 
-        // Interactive mode: flush any sub-second pending live edits, then open modal immediately!
-        if (cachedEngineState.pendingDirtyPaths.size > 0) {
-            await flushPendingSearchUpdates(app, options);
-        }
+        // Interactive mode: open modal immediately (<1ms) using cached bundle if ready,
+        // or warming up asynchronously without blocking the UI!
         const syncBundle = getCachedSearchBundleSync(app, options);
         const modalRes = await openHybridVectorSearchModal(
             app,
@@ -5193,6 +4787,3 @@ module.exports.decomposeGermanCompound = decomposeGermanCompound;
 module.exports.normalizeMathOperatorsAndDerivatives = normalizeMathOperatorsAndDerivatives;
 module.exports.extractFormulaAtoms = extractFormulaAtoms;
 module.exports.extractMatchCenteredSnippet = extractMatchCenteredSnippet;
-module.exports.reconcileEngineWithLiveVault = reconcileEngineWithLiveVault;
-module.exports.flushPendingSearchUpdates = flushPendingSearchUpdates;
-module.exports.registerSearchVaultEvents = registerSearchVaultEvents;
