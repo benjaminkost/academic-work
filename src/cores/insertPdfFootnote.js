@@ -282,6 +282,145 @@ async function triggerNormalFootnoteFallback(app, activeEditor, activeFile, cont
 }
 
 /**
+ * Parses a custom source string (wikilink, PDF filename, Markdown link, URL, or plain text)
+ * into the standard source descriptor used by insertPdfFootnote.
+ *
+ * @param {string} rawInput
+ * @returns {{ type: "pdf"|"file"|"link", key: string, label: string, raw: string, pdfName?: string, fileName?: string }|null}
+ */
+function parseManualSourceInput(rawInput) {
+    const trimmed = String(rawInput || "").trim();
+    if (!trimmed) return null;
+
+    // 1. Wikilink with file extension: [[file.pdf]], [[file.pdf#page=3|Alias]], [[slides.pptx]]
+    const wlMatch = trimmed.match(/^(?:\\\[|\[){2}([^\]\r\n|#]+?\.[a-zA-Z][a-zA-Z0-9]{0,7})(?:#[^\]\r\n|]+)?(?:\|([^\]\r\n]*))?(?:\\\]|\]){2}$/);
+    if (wlMatch) {
+        const fileName = wlMatch[1].trim();
+        const alias = (wlMatch[2] || "").trim();
+        const isPdf = /\.pdf$/i.test(fileName);
+        return {
+            type: isPdf ? "pdf" : "file",
+            key: `file:${fileName.toLowerCase()}`,
+            label: alias ? `${alias} (${fileName})` : fileName,
+            raw: alias ? `[[${fileName}|${alias}]]` : `[[${fileName}]]`,
+            ...(isPdf ? { pdfName: fileName } : { fileName })
+        };
+    }
+
+    // 2. Plain PDF filename
+    if (/^[^\s\[\]\(\)<>"'#|*?:]+\.pdf$/i.test(trimmed)) {
+        return {
+            type: "pdf",
+            key: `file:${trimmed.toLowerCase()}`,
+            label: trimmed,
+            raw: `[[${trimmed}]]`,
+            pdfName: trimmed
+        };
+    }
+
+    // 3. Markdown link [Title](https://...)
+    const mdMatch = trimmed.match(/^\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/i);
+    if (mdMatch) {
+        const title = mdMatch[1].trim();
+        const url = mdMatch[2].trim();
+        return {
+            type: "link",
+            key: `url:${url.toLowerCase()}`,
+            label: title ? `${title} (${url})` : url,
+            raw: `[${title}](${url})`
+        };
+    }
+
+    // 4. Bare URL
+    if (/^https?:\/\/\S+$/i.test(trimmed)) {
+        return {
+            type: "link",
+            key: `url:${trimmed.toLowerCase()}`,
+            label: trimmed,
+            raw: trimmed
+        };
+    }
+
+    // 5. Any other wikilink or plain text
+    return {
+        type: "link",
+        key: `text:${trimmed.toLowerCase()}`,
+        label: trimmed,
+        raw: trimmed
+    };
+}
+
+/**
+ * Opens a fuzzy search over all vault files (PDFs prioritized).
+ * If nothing matches the typed query (or the user enters a URL/custom text),
+ * the typed input itself is offered directly and added as the source.
+ *
+ * @param {object} app
+ * @param {object} tp
+ * @returns {Promise<{ type: "pdf"|"file"|"link", key: string, label: string, raw: string, pdfName?: string, fileName?: string }|null>}
+ */
+async function promptNewSource(app, tp) {
+    if (!tp || !tp.system || typeof tp.system.suggester !== "function") {
+        return null;
+    }
+
+    const displayItems = [];
+    const values = [];
+
+    if (app && app.vault && typeof app.vault.getFiles === "function") {
+        const allFiles = app.vault.getFiles().slice();
+        const fileRank = (f) => {
+            const ext = (f.extension || "").toLowerCase();
+            if (ext === "pdf") return 0;
+            if (ext !== "md") return 1;
+            return 2;
+        };
+        allFiles.sort((a, b) => {
+            const ra = fileRank(a);
+            const rb = fileRank(b);
+            if (ra !== rb) return ra - rb;
+            return a.name.localeCompare(b.name, "de", { sensitivity: "base" });
+        });
+
+        for (const f of allFiles) {
+            const ext = (f.extension || "").toLowerCase();
+            const icon = ext === "pdf" ? "📄" : (ext === "md" ? "📝" : "📎");
+            const folder = f.parent && f.parent.path && f.parent.path !== "/" ? ` — ${f.parent.path}` : "";
+            displayItems.push(`${icon} ${f.name}${folder}`);
+            values.push(f);
+        }
+    }
+
+    const picked = await tp.system.suggester(
+        displayItems,
+        values,
+        false,
+        "Datei suchen oder URL / Quelle direkt eingeben...",
+        {
+            allowCustomInput: true,
+            customInputLabel: (q) => `➕ „${q}“ als Quelle hinzufügen`
+        }
+    );
+    if (!picked) {
+        return null;
+    }
+
+    if (picked.__customInput !== undefined) {
+        return parseManualSourceInput(picked.__customInput);
+    }
+
+    const fileName = picked.name;
+    const isPdf = /\.pdf$/i.test(fileName);
+    return {
+        type: isPdf ? "pdf" : "file",
+        key: `file:${fileName.toLowerCase()}`,
+        label: fileName,
+        raw: `[[${fileName}]]`,
+        ...(isPdf ? { pdfName: fileName } : { fileName })
+    };
+}
+
+/**
  * Main export function invoked by Templater.
  *
  * @param {object} tp - Templater execution context.
@@ -337,21 +476,30 @@ async function insertPdfFootnote(tp, options = {}) {
         return;
     }
 
-    // 4. Select target source:
-    //    If exactly 1 source is found, skip suggester entirely!
+    // 4. Select target source (with option at the bottom to add a new source via fuzzy search or direct input/URL)
+    const ADD_SOURCE_SENTINEL = { __addSource: true };
     let selectedSource = null;
-    if (sources.length === 1) {
+
+    if (!tp || !tp.system || typeof tp.system.suggester !== "function") {
         selectedSource = sources[0];
     } else {
-        if (!tp || !tp.system || typeof tp.system.suggester !== "function") {
-            selectedSource = sources[0];
-        } else {
-            const displayNames = sources.map((src, idx) => `${idx + 1}. ${src.label}`);
-            selectedSource = await tp.system.suggester(displayNames, sources, false, "Quelle für Fußnote auswählen:");
+        const displayNames = [
+            ...sources.map((src, idx) => `${idx + 1}. ${src.label}`),
+            "➕ Neue Quelle hinzufügen..."
+        ];
+        const values = [...sources, ADD_SOURCE_SENTINEL];
+        const chosen = await tp.system.suggester(displayNames, values, false, "Quelle für Fußnote auswählen:");
+        if (!chosen) {
+            // User pressed Esc / cancelled
+            return;
+        }
+        if (chosen.__addSource) {
+            selectedSource = await promptNewSource(app, tp);
             if (!selectedSource) {
-                // User pressed Esc / cancelled
                 return;
             }
+        } else {
+            selectedSource = chosen;
         }
     }
 
@@ -394,7 +542,7 @@ async function insertPdfFootnote(tp, options = {}) {
 
     const footnoteDef = `[^${nextNum}]: ${footnoteBody}`;
 
-    // 7. Insert footnote reference at cursor and definition at document end
+    // 7. Insert footnote reference at cursor and definition at document end (only as footnote, not under # Quellen)
     if (activeEditor) {
         const cursor = activeEditor.getCursor();
 
@@ -449,3 +597,5 @@ module.exports.extractPdfsFromQuellen = extractPdfsFromQuellen;
 module.exports.getNextFootnoteNumber = getNextFootnoteNumber;
 module.exports.cleanPageInput = cleanPageInput;
 module.exports.triggerNormalFootnoteFallback = triggerNormalFootnoteFallback;
+module.exports.parseManualSourceInput = parseManualSourceInput;
+

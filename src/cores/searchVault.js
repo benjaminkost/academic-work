@@ -24,6 +24,7 @@ const IGNORED_LATEX_CMDS = new Set([
 ]);
 
 const GERMAN_STOPWORDS = new Set([
+    // German stopwords
     "der", "die", "das", "den", "dem", "des", "ein", "eine", "einer", "einem", "einen", "eines",
     "und", "oder", "aber", "wenn", "dann", "weil", "dass", "als", "wie", "für", "fuer", "mit",
     "von", "aus", "bei", "nach", "über", "ueber", "unter", "vor", "zwischen", "durch", "gegen",
@@ -33,8 +34,521 @@ const GERMAN_STOPWORDS = new Set([
     "schon", "so", "sich", "es", "man", "wir", "ihr", "sie", "er", "diese", "dieser", "dieses",
     "diesem", "diesen", "jede", "jeder", "jedes", "alle", "folgt", "gelten", "gilt", "sowie",
     "bzw", "dabei", "somit", "also", "hier", "dort", "immer", "sei", "seien", "welche", "welcher",
-    "welches", "wann", "warum", "wieso", "woher", "gibt", "zeigen", "zeigt", "erklärt", "erklaert"
+    "welches", "wann", "warum", "wieso", "woher", "gibt", "zeigen", "zeigt", "erklärt", "erklaert",
+    // English stopwords
+    "the", "and", "for", "with", "from", "that", "this", "these", "those", "are", "was", "were",
+    "been", "being", "have", "has", "had", "can", "could", "will", "would", "shall", "should",
+    "may", "might", "must", "not", "but", "into", "onto", "over", "under", "between", "through",
+    "about", "above", "below", "what", "which", "when", "where", "why", "how", "each", "every",
+    "some", "any", "all", "both", "such", "than", "then", "also", "only", "very", "just", "more",
+    "most", "other", "its", "their", "there", "here", "they", "them", "you", "your", "our", "out",
+    "off", "per", "via", "does", "did", "doing", "done", "get", "gets", "got"
 ]);
+
+// Bilingual English -> German academic & STEM vocabulary (phrases + single terms) for cross-lingual search
+const ENGLISH_PHRASE_TO_GERMAN = [
+    ["density of states", ["zustandsdichte"]],
+    ["fermi distribution", ["fermiverteilung", "fermi"]],
+    ["fermi energy", ["fermienergie", "fermi"]],
+    ["fermi level", ["ferminiveau", "fermienergie"]],
+    ["band gap", ["bandluecke", "bandstruktur"]],
+    ["band structure", ["bandstruktur"]],
+    ["conduction band", ["leitungsband"]],
+    ["valence band", ["valenzband"]],
+    ["free electron gas", ["elektronengas", "potentialkasten"]],
+    ["free electron", ["elektronengas", "elektron"]],
+    ["potential well", ["potentialtopf", "potentialkasten"]],
+    ["potential step", ["potentialstufe"]],
+    ["wave function", ["wellenfunktion"]],
+    ["wave packet", ["wellenpaket", "wellenpakete"]],
+    ["wave number", ["wellenzahl"]],
+    ["group velocity", ["gruppengeschwindigkeit"]],
+    ["phase velocity", ["phasengeschwindigkeit"]],
+    ["dispersion relation", ["dispersionsrelation", "dispersion"]],
+    ["crystal structure", ["kristallstruktur"]],
+    ["unit cell", ["elementarzelle", "elementarzellenarten"]],
+    ["lattice vibration", ["gitterschwingung", "phonon", "phononen"]],
+    ["specific heat", ["spezifische", "waerme"]],
+    ["heat capacity", ["waermekapazitaet"]],
+    ["thermal conductivity", ["waermeleitfaehigkeit"]],
+    ["electrical conductivity", ["elektrische", "leitfaehigkeit"]],
+    ["effective mass", ["effektive", "masse"]],
+    ["angular momentum", ["drehimpuls", "bahndrehimpuls"]],
+    ["quantum number", ["quantenzahl", "quantenzahlen"]],
+    ["spin quantum number", ["spinquantenzahl", "spin"]],
+    ["pauli exclusion", ["pauli", "ausschliessungsprinzip"]],
+    ["energy level", ["energieniveau", "energieeigenwerte"]],
+    ["metallic bond", ["metallische", "bindung"]],
+    ["covalent bond", ["kovalente", "bindung"]],
+    ["ionic bond", ["ionenbindung"]],
+    ["dipole bond", ["dipolbindung"]],
+    ["pn junction", ["pn", "uebergang"]],
+    ["space charge", ["raumladung", "raumladungszone"]],
+    ["sampling theorem", ["abtasttheorem", "abtastung", "nyquist"]],
+    ["fourier transform", ["fouriertransformation", "fourier"]],
+    ["fourier series", ["fourierreihe", "fourieranalysis"]],
+    ["laplace transform", ["laplacetransformation", "laplace"]],
+    ["z transform", ["ztransformation", "transformation"]],
+    ["transfer function", ["uebertragungsfunktion"]],
+    ["impulse response", ["impulsantwort"]],
+    ["step response", ["sprungantwort"]],
+    ["frequency response", ["frequenzgang"]],
+    ["low pass", ["tiefpass"]],
+    ["high pass", ["hochpass"]],
+    ["band pass", ["bandpass"]],
+    ["band stop", ["bandsperre"]],
+    ["state space", ["zustandsraum"]],
+    ["differential equation", ["differentialgleichung"]],
+    ["ordinary differential equation", ["gewoehnliche", "differentialgleichung"]],
+    ["partial differential equation", ["partielle", "differentialgleichung"]],
+    ["partial derivative", ["partielle", "ableitung"]],
+    ["total derivative", ["totale", "differenzierbarkeit", "ableitung"]],
+    ["directional derivative", ["richtungsableitung"]],
+    ["chain rule", ["kettenregel"]],
+    ["product rule", ["produktregel"]],
+    ["quotient rule", ["quotientenregel"]],
+    ["mean value theorem", ["mittelwertsatz"]],
+    ["fundamental theorem", ["hauptsatz"]],
+    ["integration by parts", ["partielle", "integration"]],
+    ["improper integral", ["uneigentliches", "integral"]],
+    ["line integral", ["kurvenintegral"]],
+    ["surface integral", ["flaechenintegral"]],
+    ["volume integral", ["volumenintegral", "bereichsintegral"]],
+    ["divergence theorem", ["gauss", "integralsatz"]],
+    ["stokes theorem", ["stokes", "integralsatz"]],
+    ["power series", ["potenzreihe"]],
+    ["taylor series", ["taylorreihe", "taylorentwicklung"]],
+    ["geometric series", ["geometrische", "reihe"]],
+    ["inverse function", ["umkehrfunktion"]],
+    ["implicit function", ["implizite", "funktion"]],
+    ["polar form", ["polardarstellung"]],
+    ["complex number", ["komplexe", "zahl", "zahlen"]],
+    ["binomial coefficient", ["binomialkoeffizient"]],
+    ["mathematical induction", ["vollstaendige", "induktion"]],
+    ["vector space", ["vektorraum"]],
+    ["inner product", ["skalarprodukt"]],
+    ["dot product", ["skalarprodukt"]],
+    ["cross product", ["kreuzprodukt"]],
+    ["characteristic polynomial", ["charakteristisches", "polynom"]],
+    ["linear map", ["lineare", "abbildung"]],
+    ["linear transformation", ["lineare", "abbildung"]],
+    ["singular value", ["singulaerwert", "singulaerwertzerlegung"]],
+    ["least squares", ["kleinste", "quadrate"]],
+    ["random variable", ["zufallsvariable"]],
+    ["expected value", ["erwartungswert"]],
+    ["standard deviation", ["standardabweichung"]],
+    ["probability density", ["wahrscheinlichkeitsdichte", "dichtefunktion"]],
+    ["cumulative distribution", ["verteilungsfunktion"]],
+    ["normal distribution", ["normalverteilung"]],
+    ["gaussian distribution", ["normalverteilung", "gauss"]],
+    ["binomial distribution", ["binomialverteilung"]],
+    ["poisson distribution", ["poissonverteilung"]],
+    ["exponential distribution", ["exponentialverteilung"]],
+    ["uniform distribution", ["gleichverteilung"]],
+    ["conditional probability", ["bedingte", "wahrscheinlichkeit"]],
+    ["law of large numbers", ["gesetz", "grossen", "zahlen"]],
+    ["central limit theorem", ["zentraler", "grenzwertsatz"]],
+    ["electric field", ["elektrisches", "feld", "feldstaerke"]],
+    ["magnetic field", ["magnetfeld", "magnetisches", "feld"]],
+    ["magnetic flux", ["magnetischer", "fluss"]],
+    ["electric flux", ["elektrischer", "fluss"]],
+    ["charge density", ["ladungsdichte"]],
+    ["current density", ["stromdichte"]],
+    ["vector potential", ["vektorpotential"]],
+    ["scalar potential", ["skalarpotential"]],
+    ["boundary condition", ["randbedingung", "randbedingungen"]],
+    ["active power", ["wirkleistung"]],
+    ["reactive power", ["blindleistung"]],
+    ["apparent power", ["scheinleistung"]],
+    ["truth table", ["wahrheitstabelle"]],
+    ["harmonic oscillator", ["harmonischer", "oszillator"]],
+    ["delta function", ["deltafunktion", "dirac"]],
+    ["heaviside step", ["heaviside", "sprungfunktion"]],
+    ["generalized function", ["verallgemeinerte", "funktion", "distribution"]]
+];
+
+const ENGLISH_TO_GERMAN_VOCAB = {
+    // Analysis & Calculus
+    "derivative": ["ableitung", "differenzierbarkeit"],
+    "differentiation": ["ableitung", "differentiation"],
+    "differentiable": ["differenzierbar", "differenzierbarkeit"],
+    "integral": ["integral", "integration"],
+    "integration": ["integration", "integral"],
+    "antiderivative": ["stammfunktion"],
+    "limit": ["grenzwert", "limes"],
+    "sequence": ["folge", "folgen"],
+    "series": ["reihe", "reihen"],
+    "convergence": ["konvergenz"],
+    "convergent": ["konvergent", "konvergenz"],
+    "divergence": ["divergenz"],
+    "divergent": ["divergent", "divergenz"],
+    "continuity": ["stetigkeit"],
+    "continuous": ["stetig", "stetigkeit"],
+    "discontinuity": ["unstetigkeit", "sprungstelle"],
+    "monotonic": ["monoton", "monotonie"],
+    "monotonicity": ["monotonie"],
+    "convex": ["konvex"],
+    "concave": ["konkav"],
+    "extremum": ["extremstelle", "extremum"],
+    "extrema": ["extremstellen", "extremwertaufgaben"],
+    "inflection": ["wendepunkt"],
+    "curvature": ["kruemmung"],
+    "curve": ["kurve", "kurven"],
+    "tangent": ["tangente"],
+    "gradient": ["gradient"],
+    "curl": ["rotation"],
+    "laplacian": ["laplace"],
+    "jacobian": ["jacobi", "jacobimatrix"],
+    "hessian": ["hesse", "hessematrix"],
+    "constraint": ["nebenbedingung", "nebenbedingungen"],
+    "constraints": ["nebenbedingungen"],
+    "approximation": ["naeherung", "approximation"],
+    "error": ["fehler"],
+    "polynomial": ["polynom"],
+    "root": ["nullstelle", "wurzel"],
+    "zero": ["nullstelle"],
+    "inverse": ["umkehrfunktion", "inverse"],
+    "exponential": ["exponential", "exponentialfunktion"],
+    "logarithm": ["logarithmus"],
+    "trigonometric": ["trigonometrisch"],
+    "factorial": ["fakultaet"],
+    "binomial": ["binomial", "binomialkoeffizient"],
+    "set": ["menge"],
+    "subset": ["teilmenge"],
+    "intersection": ["durchschnitt", "schnittmenge"],
+    "union": ["vereinigung"],
+    "complement": ["komplement"],
+    "open": ["offen"],
+    "closed": ["abgeschlossen"],
+    "compact": ["kompakt"],
+    "bounded": ["beschraenkt"],
+    "mapping": ["abbildung"],
+    "function": ["funktion", "funktionen"],
+    "functional": ["funktional"],
+    "injective": ["injektiv"],
+    "surjective": ["surjektiv"],
+    "bijective": ["bijektiv"],
+    "theorem": ["satz"],
+    "proof": ["beweis"],
+    "induction": ["induktion"],
+    "real": ["reell", "reelle"],
+    "complex": ["komplex", "komplexe"],
+    "rational": ["rational", "rationale"],
+    "integer": ["ganze", "zahlen"],
+    "natural": ["natuerlich", "natuerliche"],
+    "spherical": ["kugel", "kugelkoordinaten"],
+    "cylindrical": ["zylinder", "zylinderkoordinaten"],
+    "cartesian": ["kartesisch"],
+    "coordinates": ["koordinaten"],
+    "plane": ["ebene"],
+    "surface": ["flaeche", "oberflaeche"],
+    "volume": ["volumen"],
+
+    // Linear Algebra
+    "eigenvalue": ["eigenwert", "eigenwerte"],
+    "eigenvector": ["eigenvektor", "eigenvektoren"],
+    "eigenfunction": ["eigenfunktion", "eigenfunktionen"],
+    "eigenspace": ["eigenraum"],
+    "eigenstate": ["eigenzustand"],
+    "matrix": ["matrix", "matrizen"],
+    "matrices": ["matrizen", "matrix"],
+    "vector": ["vektor", "vektoren"],
+    "scalar": ["skalar"],
+    "subspace": ["unterraum", "unterraeume"],
+    "kernel": ["kern"],
+    "nullspace": ["kern"],
+    "image": ["bild"],
+    "range": ["bild"],
+    "rank": ["rang"],
+    "trace": ["spur"],
+    "determinant": ["determinante"],
+    "orthogonal": ["orthogonal", "orthogonalitaet"],
+    "orthogonality": ["orthogonalitaet"],
+    "orthonormal": ["orthonormal"],
+    "diagonalizable": ["diagonalisierbar", "diagonalisierbarkeit"],
+    "diagonalization": ["diagonalisierbarkeit"],
+    "basis": ["basis", "basen"],
+    "dimension": ["dimension"],
+    "norm": ["norm", "betrag"],
+    "magnitude": ["betrag"],
+    "symmetry": ["symmetrie"],
+    "symmetric": ["symmetrisch"],
+    "definite": ["definit", "definitheit"],
+
+    // Signals, Systems & Stochastics
+    "convolution": ["faltung"],
+    "correlation": ["korrelation"],
+    "autocorrelation": ["autokorrelation"],
+    "sampling": ["abtastung", "abtast", "abtasttheorem"],
+    "aliasing": ["aliasing", "abtastung"],
+    "spectrum": ["spektrum", "spektralfunktion"],
+    "frequency": ["frequenz", "kreisfrequenz"],
+    "bandwidth": ["bandbreite"],
+    "phase": ["phase", "phasengang"],
+    "amplitude": ["amplitude"],
+    "filter": ["filter"],
+    "lowpass": ["tiefpass"],
+    "highpass": ["hochpass"],
+    "bandpass": ["bandpass"],
+    "linearity": ["linearitaet", "linear"],
+    "causality": ["kausalitaet", "kausal"],
+    "causal": ["kausal", "kausalitaet"],
+    "stability": ["stabilitaet", "stabil"],
+    "stable": ["stabil", "stabilitaet"],
+    "unstable": ["instabil", "instabilitaet"],
+    "shift": ["verschiebung"],
+    "scaling": ["skalierung"],
+    "modulation": ["modulation"],
+    "noise": ["rauschen"],
+    "signal": ["signal", "signale"],
+    "system": ["system", "systeme"],
+    "feedback": ["rueckkopplung"],
+    "gain": ["verstaerkung"],
+    "attenuation": ["daempfung"],
+    "damping": ["daempfung"],
+    "resonance": ["resonanz"],
+    "probability": ["wahrscheinlichkeit"],
+    "distribution": ["verteilung", "verteilungsfunktion"],
+    "density": ["dichte", "dichtefunktion"],
+    "expectation": ["erwartungswert"],
+    "mean": ["mittelwert", "erwartungswert"],
+    "variance": ["varianz"],
+    "covariance": ["kovarianz"],
+    "stochastic": ["stochastisch"],
+    "random": ["zufall", "zufallsvariable", "stochastisch"],
+    "independent": ["unabhaengig", "unabhaengigkeit"],
+    "independence": ["unabhaengigkeit"],
+    "conditional": ["bedingt", "bedingte"],
+    "event": ["ereignis"],
+    "sample": ["stichprobe", "abtastwert"],
+    "combinatorics": ["kombinatorik"],
+
+    // Electromagnetism & Circuits
+    "electric": ["elektrisch", "elektrisches", "elektro"],
+    "magnetic": ["magnetisch", "magnetisches", "magnet"],
+    "electromagnetic": ["elektromagnetisch"],
+    "field": ["feld", "felder"],
+    "flux": ["fluss"],
+    "charge": ["ladung", "ladungen"],
+    "current": ["strom", "stroeme"],
+    "voltage": ["spannung"],
+    "potential": ["potential"],
+    "resistance": ["widerstand"],
+    "resistor": ["widerstand"],
+    "conductance": ["leitwert"],
+    "conductivity": ["leitfaehigkeit"],
+    "capacitance": ["kapazitaet"],
+    "capacitor": ["kondensator"],
+    "inductance": ["induktivitaet"],
+    "inductor": ["spule"],
+    "coil": ["spule"],
+    "impedance": ["impedanz"],
+    "admittance": ["admittanz"],
+    "power": ["leistung"],
+    "energy": ["energie"],
+    "work": ["arbeit"],
+    "force": ["kraft"],
+    "polarization": ["polarisation"],
+    "permeability": ["permeabilitaet"],
+    "permittivity": ["permittivitaet"],
+    "susceptibility": ["suszeptibilitaet"],
+    "displacement": ["verschiebung", "verschiebungsstrom"],
+    "induction": ["induktion"],
+    "dipole": ["dipol"],
+    "monopole": ["monopol"],
+    "multipole": ["multipol"],
+    "source": ["quelle"],
+    "sink": ["senke"],
+    "vortex": ["wirbel"],
+    "eddy": ["wirbel", "wirbelstrom"],
+    "boundary": ["rand", "grenzflaeche"],
+    "interface": ["grenzflaeche"],
+    "circuit": ["schaltung", "netzwerk"],
+    "network": ["netzwerk"],
+    "loop": ["masche", "schleife"],
+    "node": ["knoten"],
+    "amplifier": ["verstaerker"],
+    "diode": ["diode", "pn"],
+    "transistor": ["transistor"],
+
+    // Solid-State, Semiconductor & Quantum Physics
+    "solid": ["festkoerper"],
+    "semiconductor": ["halbleiter"],
+    "conductor": ["leiter"],
+    "insulator": ["isolator"],
+    "metal": ["metall", "metallisch"],
+    "metallic": ["metallisch", "metall"],
+    "doping": ["dotierung"],
+    "donor": ["donator"],
+    "acceptor": ["akzeptor"],
+    "carrier": ["ladungstraeger"],
+    "electron": ["elektron", "elektronen"],
+    "hole": ["loch", "loecher"],
+    "phonon": ["phonon", "phononen"],
+    "photon": ["photon", "lichtquanten"],
+    "crystal": ["kristall", "kristallstruktur"],
+    "lattice": ["gitter"],
+    "band": ["band", "bandstruktur"],
+    "bandgap": ["bandluecke"],
+    "quantum": ["quanten", "quantenphysik"],
+    "wave": ["welle", "wellen"],
+    "wavelength": ["wellenlaenge"],
+    "oscillation": ["schwingung"],
+    "particle": ["teilchen"],
+    "momentum": ["impuls"],
+    "mass": ["masse"],
+    "velocity": ["geschwindigkeit"],
+    "speed": ["geschwindigkeit"],
+    "acceleration": ["beschleunigung"],
+    "pressure": ["druck"],
+    "temperature": ["temperatur"],
+    "heat": ["waerme"],
+    "thermal": ["thermisch", "waerme"],
+    "entropy": ["entropie"],
+    "equilibrium": ["gleichgewicht"],
+    "state": ["zustand", "zustaende"],
+    "states": ["zustaende", "zustand"],
+    "occupation": ["besetzung", "besetzungswahrscheinlichkeit"],
+    "scattering": ["streuung"],
+    "reflection": ["reflexion", "reflektion"],
+    "refraction": ["brechung"],
+    "diffraction": ["beugung"],
+    "interference": ["interferenz"],
+    "transmission": ["transmission", "transmissionswahrscheinlichkeit"],
+    "superposition": ["superposition"],
+    "measurement": ["messung"],
+    "commutator": ["kommutator", "kommutatoren"],
+    "hamiltonian": ["hamiltonoperator"],
+    "operator": ["operator", "operatoren"],
+    "orbital": ["orbital", "orbitale"],
+    "shell": ["schale", "schalenmodell"],
+    "bond": ["bindung", "bindungen"],
+    "bonding": ["bindung", "bindungen"],
+    "covalent": ["kovalent", "kovalente"],
+    "ionic": ["ionenbindung", "ionisch"],
+    "elasticity": ["elastizitaet", "elastizitaetstheorie"],
+    "strain": ["dehnung", "verformung"],
+    "stress": ["spannung"],
+    "deformation": ["verformung"],
+    "acoustic": ["akustisch"],
+    "optical": ["optisch"],
+    "transverse": ["transversal"],
+    "longitudinal": ["longitudinal"],
+
+    // Digital Logic & Computer Science
+    "recursion": ["rekursion"],
+    "recursive": ["rekursiv", "rekursion"],
+    "sorting": ["sortieren"],
+    "search": ["suche", "suchen"],
+    "tree": ["baum"],
+    "graph": ["graph", "graphen"],
+    "complexity": ["komplexitaet", "laufzeit"],
+    "runtime": ["laufzeit"],
+    "algorithm": ["algorithmus", "algorithmen"],
+    "gate": ["gatter"],
+    "logic": ["logik"],
+    "memory": ["speicher"],
+    "counter": ["zaehler"],
+    "register": ["register"]
+};
+
+function englishStem(word) {
+    if (!word || word.length < 4) return word;
+    let w = word.toLowerCase();
+    if (w.endsWith("ies") && w.length >= 5) return w.slice(0, -3) + "y";
+    if (w.endsWith("ves") && w.length >= 5) return w.slice(0, -3) + "f";
+    if (w.endsWith("ing") && w.length >= 6) return w.slice(0, -3);
+    if (w.endsWith("ed") && w.length >= 5) return w.slice(0, -2);
+    if (w.endsWith("es") && w.length >= 5) return w.slice(0, -2);
+    if (w.endsWith("s") && !w.endsWith("ss") && !w.endsWith("us") && !w.endsWith("is") && w.length >= 4) {
+        return w.slice(0, -1);
+    }
+    return w;
+}
+
+const ENGLISH_TO_GERMAN_LOOKUP = (() => {
+    const map = new Map();
+    const addEntry = (key, arr) => {
+        if (!key) return;
+        const existing = map.get(key) || [];
+        for (const item of arr) {
+            if (!existing.includes(item)) existing.push(item);
+        }
+        map.set(key, existing);
+    };
+    for (const [k, arr] of Object.entries(ENGLISH_TO_GERMAN_VOCAB)) {
+        addEntry(k, arr);
+        const kFold = foldGermanText(k, true);
+        if (kFold !== k) addEntry(kFold, arr);
+        const kStem = englishStem(k);
+        if (kStem !== k) {
+            addEntry(kStem, arr);
+            const ksFold = foldGermanText(kStem, true);
+            if (ksFold !== kStem) addEntry(ksFold, arr);
+        }
+    }
+    return map;
+})();
+
+function getEnglishTranslations(rawWord) {
+    if (!rawWord) return [];
+    const w = rawWord.toLowerCase().trim();
+    if (!w) return [];
+    const out = [];
+    const addList = (arr) => {
+        if (!arr) return;
+        for (const item of arr) {
+            const folded = foldGermanText(item, true);
+            if (folded && !out.includes(folded)) out.push(folded);
+        }
+    };
+    addList(ENGLISH_TO_GERMAN_LOOKUP.get(w));
+    const st = englishStem(w);
+    if (st !== w) {
+        addList(ENGLISH_TO_GERMAN_LOOKUP.get(st));
+    }
+    if (w.endsWith("s") && w.length >= 4) {
+        addList(ENGLISH_TO_GERMAN_LOOKUP.get(w.slice(0, -1)));
+    }
+    return out;
+}
+
+function extractEnglishPhraseTranslations(textQuery) {
+    if (!textQuery || typeof textQuery !== "string") return [];
+    const normalized = textQuery.toLowerCase().replace(/[^a-z0-9äöüß]+/g, " ").trim();
+    if (!normalized) return [];
+    const padded = ` ${normalized} `;
+    const out = [];
+    for (const [phrase, targets] of ENGLISH_PHRASE_TO_GERMAN) {
+        if (padded.includes(` ${phrase} `)) {
+            for (const t of targets) {
+                const folded = foldGermanText(t, true);
+                if (folded && !out.includes(folded)) out.push(folded);
+            }
+        }
+    }
+    return out;
+}
+
+function expandEnglishQueryForEmbedding(textQuery) {
+    if (!textQuery || typeof textQuery !== "string") return textQuery;
+    const additions = [];
+    const seen = new Set();
+    const add = (t) => {
+        if (t && !seen.has(t)) {
+            seen.add(t);
+            additions.push(t);
+        }
+    };
+    for (const pt of extractEnglishPhraseTranslations(textQuery)) add(pt);
+    const words = textQuery.toLowerCase().match(/[a-z]{3,}/g) || [];
+    for (const w of words) {
+        if (GERMAN_STOPWORDS.has(w)) continue;
+        for (const tr of getEnglishTranslations(w)) add(tr);
+    }
+    if (additions.length === 0) return textQuery;
+    return `${textQuery} ${additions.join(" ")}`;
+}
 
 // Core folded German academic & STEM morphemes for reliable compound word splitting (Komposita-Zerlegung)
 const ACADEMIC_GERMAN_MORPHEMES = new Set([
@@ -1021,9 +1535,41 @@ function computeLexicalScore(query, noteMeta, vocab = null, idf = null, extraLex
                 fullHitWeight += w * 0.85;
                 matchedTermsInFull.push(qwStem);
             } else {
+                // Check English -> German academic vocabulary translations (e.g. "convolution" -> "faltung")
+                let enMatched = false;
+                const enTranslations = getEnglishTranslations(qw);
+                if (enTranslations.length > 0) {
+                    for (const tr of enTranslations) {
+                        const trStem = germanStem(tr);
+                        if (hayTitleFold.includes(tr)) {
+                            titleHitWeight += w * 0.90;
+                            fullHitWeight += w * 0.90;
+                            matchedTermsInFull.push(tr);
+                            enMatched = true;
+                            break;
+                        } else if (trStem.length >= 4 && hayTitleFold.includes(trStem)) {
+                            titleHitWeight += w * 0.84;
+                            fullHitWeight += w * 0.84;
+                            matchedTermsInFull.push(trStem);
+                            enMatched = true;
+                            break;
+                        } else if (hayFullFold.includes(tr)) {
+                            fullHitWeight += w * 0.86;
+                            matchedTermsInFull.push(tr);
+                            enMatched = true;
+                            break;
+                        } else if (trStem.length >= 4 && hayFullFold.includes(trStem)) {
+                            fullHitWeight += w * 0.80;
+                            matchedTermsInFull.push(trStem);
+                            enMatched = true;
+                            break;
+                        }
+                    }
+                }
+
                 // Check decompounded query word parts (e.g. query "Leiterschleife" matching note about "Leiter" + "Schleife")
-                let compMatched = false;
-                if (qwFold.length >= 8) {
+                let compMatched = enMatched;
+                if (!compMatched && qwFold.length >= 8) {
                     const qParts = decomposeGermanCompound(qwFold, extraLexicon).filter(p => p.length >= 4);
                     if (qParts.length >= 2) {
                         let tHits = 0;
@@ -1773,11 +2319,22 @@ class MathVaultSearchEngine {
      */
     _evaluateBm25(textQuery) {
         const rawWords = MathVaultSearchEngine._extractFoldedWords(textQuery);
-        if (rawWords.length === 0 || this._activeNoteCount === 0) {
+        const phraseTerms = extractEnglishPhraseTranslations(textQuery);
+        if (rawWords.length === 0 && phraseTerms.length === 0) {
+            return { noteScores: null, chunkScores: null };
+        }
+        if (this._activeNoteCount === 0) {
             return { noteScores: null, chunkScores: null };
         }
 
         const uniqueWords = Array.from(new Set(rawWords));
+        // If multi-word English phrases match (e.g. "density of states" -> "zustandsdichte"),
+        // append them as high-signal query groups when not already present.
+        for (const pt of phraseTerms) {
+            if (!uniqueWords.includes(pt)) {
+                uniqueWords.push(pt);
+            }
+        }
         // Each query group represents one user query word + its stem/compound/fuzzy variants
         // Taking max/saturated contribution per group prevents fuzzy fan-out from overwhelming exact terms.
         const noteAcc = new Float32Array(this.notes.length);
@@ -1802,6 +2359,18 @@ class MathVaultSearchEngine {
             const stem = germanStem(qw);
             if (stem.length >= 4) {
                 variants.push({ term: `S:${stem}`, weight: 0.84 });
+            }
+            const enSt = englishStem(qw);
+            if (enSt !== qw && enSt.length >= 4) {
+                variants.push({ term: enSt, weight: 0.86 });
+            }
+            const enTrans = getEnglishTranslations(qw);
+            for (const tr of enTrans) {
+                variants.push({ term: tr, weight: 0.90 });
+                const trStem = germanStem(tr);
+                if (trStem.length >= 4) {
+                    variants.push({ term: `S:${trStem}`, weight: 0.78 });
+                }
             }
             if (qw.length >= 8) {
                 const comp = decomposeGermanCompound(qw, this._vaultLexicon);
@@ -1979,7 +2548,8 @@ class MathVaultSearchEngine {
 
     embedQuery(query) {
         if (!this.hasNeuralWeights) return null;
-        const counts = tokenizeTextAndMath(query, true);
+        const expanded = expandEnglishQueryForEmbedding(query);
+        const counts = tokenizeTextAndMath(expanded, true);
         return this.embedTokenCounter(counts, 64);
     }
 
@@ -2006,7 +2576,8 @@ class MathVaultSearchEngine {
     }
 
     weightedQueryWords(query) {
-        const words = (query.toLowerCase().match(/[a-zäöüß0-9]{3,}/g) || [])
+        const expanded = expandEnglishQueryForEmbedding(query);
+        const words = (expanded.toLowerCase().match(/[a-zäöüß0-9]{3,}/g) || [])
             .filter(w => !GERMAN_STOPWORDS.has(w));
         const unique = [...new Set(words)];
         return unique.map(w => {
@@ -4787,3 +5358,4 @@ module.exports.decomposeGermanCompound = decomposeGermanCompound;
 module.exports.normalizeMathOperatorsAndDerivatives = normalizeMathOperatorsAndDerivatives;
 module.exports.extractFormulaAtoms = extractFormulaAtoms;
 module.exports.extractMatchCenteredSnippet = extractMatchCenteredSnippet;
+

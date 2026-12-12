@@ -153,12 +153,16 @@ async function createBlankNotesBatch(app, tp, { namesInput, targetFolder = "", u
 // ============================================================================
 
 class NativeFuzzySuggestModal extends FuzzySuggestModal {
-    constructor(app, displayItems, values, placeholder) {
+    constructor(app, displayItems, values, placeholder, options = {}) {
         super(app);
         this.items = (displayItems || []).map((label, idx) => ({
             label: String(label),
             value: Array.isArray(values) ? values[idx] : label
         }));
+        this.allowCustomInput = Boolean(options && options.allowCustomInput);
+        this.customInputLabel = (options && typeof options.customInputLabel === "function")
+            ? options.customInputLabel
+            : null;
         this.resolved = false;
         this.choseItem = false;
         this.selectedItem = null;
@@ -173,6 +177,28 @@ class NativeFuzzySuggestModal extends FuzzySuggestModal {
 
     getItemText(item) {
         return item.label;
+    }
+
+    getSuggestions(query) {
+        const base = typeof super.getSuggestions === "function" ? super.getSuggestions(query) : [];
+        const trimmed = String(query || "").trim();
+        if (!this.allowCustomInput || !trimmed) {
+            return base;
+        }
+        const label = this.customInputLabel
+            ? this.customInputLabel(trimmed)
+            : `➕ „${trimmed}“ hinzufügen`;
+        const customSuggestion = {
+            item: {
+                label,
+                value: { __customInput: trimmed }
+            },
+            match: { score: 0, matches: [] }
+        };
+        if (base.length === 0 || /^(?:https?:\/\/|\[|\[\[)/i.test(trimmed)) {
+            return [customSuggestion, ...base];
+        }
+        return [...base, customSuggestion];
     }
 
     selectSuggestion(value, evt) {
@@ -411,8 +437,8 @@ function createNativeTpAdapter(app, plugin) {
             }
         },
         system: {
-            suggester: async (displayItems, values, _throwOnCancel = false, placeholder = "") => {
-                const modal = new NativeFuzzySuggestModal(app, displayItems, values, placeholder);
+            suggester: async (displayItems, values, _throwOnCancel = false, placeholder = "", options = {}) => {
+                const modal = new NativeFuzzySuggestModal(app, displayItems, values, placeholder, options);
                 return await modal.openAndAwait();
             },
             prompt: async (label, defaultValue = "", _throwOnCancel = false, multiline = false) => {
@@ -1448,3 +1474,4 @@ module.exports.cores = {
     findDifficultExercises: findDifficultExercisesMod,
     searchVault: searchVaultMod
 };
+
