@@ -14,6 +14,7 @@ const pluginRoot = __dirname;
 const coresDir = path.join(pluginRoot, "src/cores");
 
 const coreFiles = [
+    "templateEngine.js",
     "findQuestionCallouts.js",
     "insertPdfFootnote.js",
     "createAtomicNotes.js",

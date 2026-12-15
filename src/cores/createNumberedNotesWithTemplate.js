@@ -22,6 +22,8 @@
  *   <%* await tp.user.createNumberedNotesWithTemplate(tp) -%>
  */
 
+const templateEngine = require("./templateEngine.js");
+
 function generateNumberedTitles(patternInput, startInput, endInput, countInput) {
     const pattern = (patternInput || "").trim();
     if (!pattern) return [];
@@ -295,22 +297,26 @@ async function createNumberedNotesWithTemplate(tp, options = {}) {
         const fileName = (useTimestamp && timestamp) ? `${timestamp} - ${cleanTitle}` : cleanTitle;
         const filePath = targetFolder ? `${targetFolder}/${fileName}.md` : `${fileName}.md`;
 
-        let finalContent = templateContent;
-
-        // Replace Templater placeholders
+        // Render template via 3-tier templateEngine (Templater -> Core Templates -> Fallback + YAML sanitizer)
         const titleWithoutPrefix = fileName.includes(" - ") ? fileName.split(" - ").slice(1).join(" - ") : cleanTitle;
-        finalContent = finalContent.replace(/<%\s*tp\.file\.title\.split\(["']\s*-\s*["']\)\[1\]\s*%>/gi, titleWithoutPrefix);
-        finalContent = finalContent.replace(/<%\s*tp\.file\.title\s*%>/gi, fileName);
-        if (currentDate) {
-            finalContent = finalContent.replace(/<%\s*tp\.date\.now\(\s*["']DD\.MM\.YYYY HH:mm["']\s*\)\s*%>/gi, currentDate);
+        let finalContent = templateContent;
+        if (!isBlankMode && templateContent) {
+            const rendered = await templateEngine.renderTemplateContent(
+                app,
+                templateFile,
+                templateContent,
+                {
+                    fileName,
+                    rawTitle: titleWithoutPrefix,
+                    folderPath: targetFolder
+                }
+            );
+            finalContent = rendered.content;
         }
 
-        // Replace created date in frontmatter
+        // Fill created date in frontmatter only if still empty / unresolved
         if (currentDate) {
-            const createdDateRegex = /\n["']?created date:?["']?:?\s*.*(\n|$)/i;
-            if (createdDateRegex.test(finalContent)) {
-                finalContent = finalContent.replace(createdDateRegex, `\n"created date": ${currentDate}$1`);
-            }
+            finalContent = templateEngine.fillCreatedDateIfEmpty(finalContent, currentDate);
         }
 
         // Link parent topic in up:

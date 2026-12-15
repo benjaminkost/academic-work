@@ -23,6 +23,8 @@
  *    }) -%>
  */
 
+const templateEngine = require("./templateEngine.js");
+
 function deleteMetadataInString(fileStr) {
     if (!fileStr) return "";
     const normalized = fileStr.replace(/\r\n?/g, "\n");
@@ -225,47 +227,25 @@ function addUpToFrontmatter(content, upList) {
 }
 
 function createUpperPartOfTemplate(genericTemplateStart, mytagsList, aliases = null, addCodeTag = false) {
-    let finalTemplate = genericTemplateStart || "";
-    const timestamp = (typeof window !== "undefined" && window.moment) ? window.moment().format("DD.MM.YYYY HH:mm") : new Date().toLocaleString("de-DE");
+    let finalTemplate = String(genericTemplateStart || "").replace(/\r\n?/g, "\n");
+    const timestamp = (typeof window !== "undefined" && window.moment) ? window.moment().format("DD.MM.YYYY HH:mm") : templateEngine.formatDateWithPattern("DD.MM.YYYY HH:mm");
 
-    // 1. Timestamp ("created date:", "created date": or created date:)
-    const createdDateRegex = /\n["']?created date:?["']?:?\s*.*(\n|$)/i;
-    if (createdDateRegex.test(finalTemplate)) {
-        finalTemplate = finalTemplate.replace(createdDateRegex, `\n"created date": ${timestamp}$1`);
-    }
+    // 1. Replace any remaining Templater date placeholders, then populate "created date" only if empty/unresolved
+    finalTemplate = finalTemplate.replace(/<%[\s_-]*tp\.date\.now\(\s*["']DD\.MM\.YYYY HH:mm["']\s*\)[\s_-]*%>/gi, timestamp);
+    finalTemplate = templateEngine.fillCreatedDateIfEmpty(finalTemplate, timestamp);
 
-    // Replace Templater date placeholders, if present
-    finalTemplate = finalTemplate.replaceAll('<% tp.date.now("DD.MM.YYYY HH:mm") %>', timestamp);
-    finalTemplate = finalTemplate.replaceAll("<% tp.date.now('DD.MM.YYYY HH:mm') %>", timestamp);
-    finalTemplate = finalTemplate.replaceAll('<%tp.date.now("DD.MM.YYYY HH:mm")%>', timestamp);
-    finalTemplate = finalTemplate.replaceAll("<%tp.date.now('DD.MM.YYYY HH:mm')%>", timestamp);
+    // 2. Clean any unresolved Templater syntax inside YAML frontmatter before merging
+    finalTemplate = templateEngine.sanitizeUnresolvedFrontmatterTemplater(finalTemplate);
 
-    // 2. up section (instead of mytags)
+    // 3. up section (instead of mytags)
     finalTemplate = addUpToFrontmatter(finalTemplate, mytagsList);
 
-    // 3. Aliases section
+    // 4. Aliases section (smart-merge without duplicates, supports quoted & unquoted aliases)
     if (aliases && aliases.length > 0) {
-        const strOfAliases = aliases.map(alias => `  - ${alias}\n`).join("");
-        const regexForAliasesSection = /(\naliases:\n)([\s\S]*?)(?=^[a-zA-Z0-9_-]+:|^---|\Z)/m;
-
-        if (regexForAliasesSection.test(finalTemplate)) {
-            finalTemplate = finalTemplate.replace(regexForAliasesSection, (match, p1, p2) => {
-                // Clean existing lines of unresolved Templater tags such as <% tp.file.title.split... %>
-                const cleanedExisting = p2
-                    .split("\n")
-                    .filter(line => !line.includes("<%") && line.trim().length > 0)
-                    .map(line => line + "\n")
-                    .join("");
-                return `${p1}${cleanedExisting}${strOfAliases}`;
-            });
-        } else if (/\naliases:\s*\n?/i.test(finalTemplate)) {
-            finalTemplate = finalTemplate.replace(/\naliases:\s*\n?/i, `\naliases:\n${strOfAliases}`);
-        } else if (/^---\n[\s\S]*?\n---/m.test(finalTemplate)) {
-            finalTemplate = finalTemplate.replace(/\n---/, `\naliases:\n${strOfAliases}---`);
-        }
+        finalTemplate = templateEngine.mergeAliasesIntoFrontmatter(finalTemplate, aliases);
     }
 
-    // 4. Tags section: optionally ensure addedByCode tag is present
+    // 5. Tags section: optionally ensure addedByCode tag is present
     if (addCodeTag) {
         finalTemplate = addTagToFrontmatter(finalTemplate, "addedByCode");
     }
@@ -872,7 +852,7 @@ async function chooseContentHeading(tp, options, templateStart, templateEnd) {
         }
     }
     if (!chosen || chosen === "AFTER_METADATA") {
-        return { templateStart, templateEnd };
+        return { templateStart, templateEnd, chosenHeadingTitle: null };
     }
 
     const cut = Math.min(chosen.end, templateEnd.length);
@@ -880,7 +860,8 @@ async function chooseContentHeading(tp, options, templateStart, templateEnd) {
     if (!head.endsWith("\n")) head += "\n";
     return {
         templateStart: templateStart + head,
-        templateEnd: templateEnd.substring(cut)
+        templateEnd: templateEnd.substring(cut),
+        chosenHeadingTitle: chosen.title
     };
 }
 
@@ -970,12 +951,14 @@ async function resolveTemplate(app, tp, options) {
 
     if (templateFile) {
         const content = await app.vault.read(templateFile);
+        let splitConfig = { mode: "after_metadata", headingTitle: null };
         // Check for cursor / split marker
-        const splitMarkerRegex = /<%[\s*_]*tp\.file\.cursor\([^)]*\)[\s*_]*%>|%%CONTENT%%|<!--\s*content\s*-->/i;
+        const splitMarkerRegex = /<%[\s*_~-]*tp\.file\.cursor\([^)]*\)[\s*_~-]*%>|%%CONTENT%%|<!--\s*content\s*-->/i;
         const match = content.match(splitMarkerRegex);
         if (match) {
             templateStart = content.substring(0, match.index);
             templateEnd = content.substring(match.index + match[0].length);
+            splitConfig = { mode: "marker", headingTitle: null };
         } else {
             // No marker: split the template at the end of the frontmatter.
             // -> Frontmatter = start, the heading's content follows directly after it,
@@ -997,10 +980,16 @@ async function resolveTemplate(app, tp, options) {
             }
             templateStart = split.templateStart;
             templateEnd = split.templateEnd;
+            if (split.chosenHeadingTitle) {
+                splitConfig = { mode: "heading", headingTitle: split.chosenHeadingTitle };
+            }
         }
         return {
             templateStart,
             templateEnd,
+            templateFile,
+            rawTemplateContent: content,
+            splitConfig,
             templateName: templateFile.basename || templateFile.name || "Template"
         };
     }
@@ -1039,6 +1028,9 @@ function getTemplateForTitle(title, cleanTitle, defaultTmpl, specialTemplates = 
             return {
                 templateStart: st.templateStart,
                 templateEnd: st.templateEnd,
+                templateFile: st.templateFile || null,
+                rawTemplateContent: st.rawTemplateContent ?? null,
+                splitConfig: st.splitConfig || null,
                 templateName: st.templateName || "Separates Template"
             };
         }
@@ -1897,6 +1889,14 @@ function createAtomicNotes(tp, options = {}) {
             return "";
         }
         const { templateStart, templateEnd } = resolvedTmpl;
+        const defaultTmplObj = {
+            templateStart,
+            templateEnd,
+            templateFile: resolvedTmpl.templateFile || null,
+            rawTemplateContent: resolvedTmpl.rawTemplateContent ?? null,
+            splitConfig: resolvedTmpl.splitConfig || null,
+            templateName: resolvedTmpl.templateName || "Standard"
+        };
 
         // 2b. Special templates for specific words
         const specialTemplates = [];
@@ -1920,6 +1920,9 @@ function createAtomicNotes(tp, options = {}) {
                         words,
                         templateStart: tmpl.templateStart,
                         templateEnd: tmpl.templateEnd,
+                        templateFile: tmpl.templateFile || null,
+                        rawTemplateContent: tmpl.rawTemplateContent ?? null,
+                        splitConfig: tmpl.splitConfig || null,
                         templateName: tmpl.templateName
                     });
                 }
@@ -1947,6 +1950,9 @@ function createAtomicNotes(tp, options = {}) {
                     words,
                     templateStart: tmpl.templateStart,
                     templateEnd: tmpl.templateEnd,
+                    templateFile: tmpl.templateFile || null,
+                    rawTemplateContent: tmpl.rawTemplateContent ?? null,
+                    splitConfig: tmpl.splitConfig || null,
                     templateName: tmpl.templateName
                 });
             }
@@ -1995,6 +2001,9 @@ function createAtomicNotes(tp, options = {}) {
                         words: currentWords,
                         templateStart: sepTmpl.templateStart,
                         templateEnd: sepTmpl.templateEnd,
+                        templateFile: sepTmpl.templateFile || null,
+                        rawTemplateContent: sepTmpl.rawTemplateContent ?? null,
+                        splitConfig: sepTmpl.splitConfig || null,
                         templateName: sepTmpl.templateName
                     });
 
@@ -2265,9 +2274,48 @@ function createAtomicNotes(tp, options = {}) {
                     const activeTemplate = getTemplateForTitle(
                         block.title,
                         safeTitle,
-                        { templateStart, templateEnd },
+                        defaultTmplObj,
                         specialTemplates
                     );
+
+                    let renderedTemplateEnd = activeTemplate.templateEnd;
+                    const renderPerNoteTemplate = async () => {
+                        if (typeof activeTemplate.rawTemplateContent === "string") {
+                            const rendered = await templateEngine.renderTemplateContent(
+                                app,
+                                activeTemplate.templateFile || null,
+                                activeTemplate.rawTemplateContent,
+                                {
+                                    fileName: currentFileName,
+                                    rawTitle: safeTitle,
+                                    folderPath: targetFolder,
+                                    preserveCursor: true
+                                }
+                            );
+                            return templateEngine.splitRenderedTemplate(rendered.content, activeTemplate.splitConfig);
+                        }
+                        let startStr = activeTemplate.templateStart || "";
+                        let endStr = activeTemplate.templateEnd || "";
+                        if (startStr.includes("<%") || startStr.includes("{{")) {
+                            const resStart = await templateEngine.renderTemplateContent(
+                                app,
+                                activeTemplate.templateFile || null,
+                                startStr,
+                                { fileName: currentFileName, rawTitle: safeTitle, folderPath: targetFolder }
+                            );
+                            startStr = resStart.content;
+                        }
+                        if (endStr.includes("<%") || endStr.includes("{{")) {
+                            const resEnd = await templateEngine.renderTemplateContent(
+                                app,
+                                activeTemplate.templateFile || null,
+                                endStr,
+                                { fileName: currentFileName, rawTitle: safeTitle, folderPath: targetFolder }
+                            );
+                            endStr = resEnd.content;
+                        }
+                        return { templateStart: startStr, templateEnd: endStr };
+                    };
 
                     if (existingFile) {
                         const existingContent = (await app.vault.read(existingFile)).replace(/\r\n?/g, "\n");
@@ -2276,15 +2324,15 @@ function createAtomicNotes(tp, options = {}) {
                             noteStartText = addUpToFrontmatter(fmMatch[0], upList);
                             preExistingBody = existingContent.slice(fmMatch[0].length).trim();
                         } else {
-                            noteStartText = createUpperPartOfTemplate(activeTemplate.templateStart, upList, [safeTitle], addCodeTag);
+                            const renderedParts = await renderPerNoteTemplate();
+                            renderedTemplateEnd = renderedParts.templateEnd;
+                            noteStartText = createUpperPartOfTemplate(renderedParts.templateStart, upList, [safeTitle], addCodeTag);
                             preExistingBody = existingContent.trim();
                         }
                     } else {
-                        noteStartText = createUpperPartOfTemplate(activeTemplate.templateStart, upList, [safeTitle], addCodeTag);
-
-                        // Replace Templater title placeholders
-                        noteStartText = noteStartText.replace(/<%\s*tp\.file\.title\.split\(["']\s*-\s*["']\)\[1\]\s*%>/gi, safeTitle);
-                        noteStartText = noteStartText.replace(/<%\s*tp\.file\.title\s*%>/gi, currentFileName);
+                        const renderedParts = await renderPerNoteTemplate();
+                        renderedTemplateEnd = renderedParts.templateEnd;
+                        noteStartText = createUpperPartOfTemplate(renderedParts.templateStart, upList, [safeTitle], addCodeTag);
                     }
 
                     const filePath = existingFile
@@ -2302,7 +2350,7 @@ function createAtomicNotes(tp, options = {}) {
                         isExistingFile: !!existingFile,
                         hasSubheadings: false,
                         bodyLines: [],
-                        templateEnd: activeTemplate.templateEnd
+                        templateEnd: renderedTemplateEnd
                     };
                     notes.push(currentNote);
                 }
@@ -2637,3 +2685,4 @@ module.exports.extractListItems = extractListItems;
 module.exports.hasOuterArrayBrackets = hasOuterArrayBrackets;
 module.exports.parseBlocksFromLines = parseBlocksFromLines;
 module.exports.chooseContentHeading = chooseContentHeading;
+module.exports.createUpperPartOfTemplate = createUpperPartOfTemplate;

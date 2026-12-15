@@ -17,6 +17,8 @@
  *   <%* await tp.user.findQuestionCallouts(tp) -%>
  */
 
+const templateEngine = require("./templateEngine.js");
+
 const SIDEBAR_VIEW_MARKER = "data-question-callouts-sidebar";
 
 // ============================================================================
@@ -1117,7 +1119,7 @@ async function generateQuestionsNote(app, tp, questions, opts = {}) {
         }
     }
 
-    // 2. Fallback path: read template manually and resolve Templater placeholders
+    // 2. Fallback path: read template manually and render via 3-tier templateEngine
     if (!createdFile) {
         let rawTemplate = "";
         if (tplFile) {
@@ -1126,24 +1128,25 @@ async function generateQuestionsNote(app, tp, questions, opts = {}) {
         if (!rawTemplate) {
             rawTemplate = `---\n"created date": "${formatGermanDateTime(now)}"\ntags:\n  - fragen\n---\n`;
         } else {
-            rawTemplate = resolveTemplaterPlaceholders(rawTemplate, {
+            const rendered = await templateEngine.renderTemplateContent(app, tplFile, rawTemplate, {
                 fileName: finalBaseName,
                 rawTitle,
-                folder,
-                now,
-                tp
+                folderPath: folder,
+                now
             });
+            rawTemplate = rendered.content;
         }
         renderedTemplate = rawTemplate;
-    } else if (/<%[\s\S]*?%>/.test(renderedTemplate)) {
-        // Resolve any leftover standard placeholders if Templater left them untouched
-        renderedTemplate = resolveTemplaterPlaceholders(renderedTemplate, {
+    } else if (/<%[\s\S]*?%>|\{\{(?:title|date|time)\b/.test(renderedTemplate)) {
+        // Resolve any leftover standard placeholders & sanitize frontmatter if Templater left them untouched
+        const rendered = await templateEngine.renderTemplateContent(app, tplFile, renderedTemplate, {
             fileName: finalBaseName,
             rawTitle,
-            folder,
+            folderPath: folder,
             now,
-            tp
+            silent: true
         });
+        renderedTemplate = rendered.content;
     }
 
     const finalContent = insertQuestionsIntoTemplate(renderedTemplate, questionsMd, {

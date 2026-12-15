@@ -105,7 +105,7 @@ const lock = JSON.parse(fs.readFileSync(path.join(__dirname, "package-lock.json"
 const versions = JSON.parse(fs.readFileSync(path.join(__dirname, "versions.json"), "utf8"));
 assert.strictEqual(manifest.id, "academic-work");
 assert.strictEqual(manifest.name, "Academic Work");
-assert.strictEqual(manifest.version, "1.5.3");
+assert.strictEqual(manifest.version, "1.5.4");
 assert.strictEqual(pkg.version, manifest.version);
 assert.strictEqual(lock.version, manifest.version);
 assert.strictEqual(manifest.isDesktopOnly, false);
@@ -849,6 +849,198 @@ Text
     );
     assert(deepTextHit.results.length >= 1 && deepTextHit.results[0].note.p === "Physik/Induktionsgesetz.md", "Deep paragraph >1300 chars and decompounded Leiterschleife must be found");
     assert.strictEqual(cores.searchVault.registerSearchVaultEvents, undefined, "Real-time vault event indexing must be disabled");
+
+    // 12. 3-Tier Template Engine (Templater -> Core Templates -> Standalone Fallback + Smart-Merge)
+    const te = cores.templateEngine;
+    assert(te && typeof te.renderTemplateContent === "function", "templateEngine core module must be exported");
+
+    const inlineAliasesTemplate = [
+        "---",
+        '"created date": <% tp.date.now("DD.MM.YYYY HH:mm") %>',
+        'aliases:<% (m => m ? `\\n  - ${JSON.stringify(m[1])}` : "")(tp.file.title.match(/^\\d{12} - (.+)$/)) %>',
+        "up:",
+        "---",
+        "# Notizen",
+        "## Quellen"
+    ].join("\n");
+
+    const fixedDate = new Date(2026, 11, 15, 14, 30, 0); // 15.12.2026 14:30
+
+    // 12a. Tier 1: Templater mock executes inline aliases expression & Smart-Merge does NOT duplicate quoted alias
+    const templaterMockApp = {
+        plugins: {
+            plugins: {
+                "templater-obsidian": {
+                    templater: {
+                        parse_template: async (config, rawStr) => {
+                            const title = config.target_file.basename;
+                            const m = title.match(/^\d{12} - (.+)$/);
+                            const aliasPart = m ? `\n  - ${JSON.stringify(m[1])}` : "";
+                            return rawStr
+                                .replace(/<% tp\.date\.now\("DD\.MM\.YYYY HH:mm"\) %>/g, "15.12.2026 14:30")
+                                .replace(/aliases:<%[\s\S]*?%>/g, `aliases:${aliasPart}`);
+                        }
+                    }
+                }
+            }
+        }
+    };
+    const tier1Res = await te.renderTemplateContent(
+        templaterMockApp,
+        { path: "Templates/Standard.md", basename: "Standard" },
+        inlineAliasesTemplate,
+        { fileName: "202612151430 - Quantenmechanik", rawTitle: "Quantenmechanik", now: fixedDate }
+    );
+    assert.strictEqual(tier1Res.engineUsed, "templater");
+    assert.strictEqual(tier1Res.templaterFailed, false);
+    assert(tier1Res.content.includes('aliases:\n  - "Quantenmechanik"'), "Tier 1 must preserve Templater-generated quoted alias");
+    assert(!tier1Res.content.includes("<%"), "Tier 1 output must contain no unresolved Templater tags");
+
+    // Smart-merge must recognize `"Quantenmechanik"` as identical to `Quantenmechanik` (no duplicate!)
+    const tier1Merged = cores.createAtomicNotes.createUpperPartOfTemplate(
+        tier1Res.content,
+        ["202612011000 - Physik"],
+        ["Quantenmechanik"]
+    );
+    const qmMatches = tier1Merged.match(/Quantenmechanik/g) || [];
+    assert.strictEqual(qmMatches.length, 1, "Smart-merge must not duplicate an alias already rendered by Templater");
+    assert(tier1Merged.includes('"created date": 15.12.2026 14:30'), "Smart-merge must preserve created date rendered by Templater");
+
+    // 12b. Tier 2: Obsidian Core Templates plugin (Templater absent)
+    const coreTplMockApp = {
+        plugins: { plugins: {} },
+        internalPlugins: {
+            plugins: {
+                templates: {
+                    enabled: true,
+                    instance: {
+                        options: {
+                            dateFormat: "DD.MM.YYYY",
+                            timeFormat: "HH:mm"
+                        }
+                    }
+                }
+            }
+        }
+    };
+    const coreTemplateStr = [
+        "---",
+        "created: {{date}} {{time}}",
+        "year: {{date:YYYY}}",
+        "aliases:",
+        "  - {{title}}",
+        "---",
+        "# {{title}}"
+    ].join("\n");
+    const tier2Res = await te.renderTemplateContent(
+        coreTplMockApp,
+        { path: "Templates/Core.md", basename: "Core" },
+        coreTemplateStr,
+        { fileName: "Thermodynamik", rawTitle: "Thermodynamik", now: fixedDate }
+    );
+    assert.strictEqual(tier2Res.engineUsed, "core-templates");
+    assert(tier2Res.content.includes("created: 15.12.2026 14:30"), "Tier 2 must use Core Templates dateFormat & timeFormat");
+    assert(tier2Res.content.includes("year: 2026"), "Tier 2 must support custom {{date:FORMAT}}");
+    assert(tier2Res.content.includes("# Thermodynamik"), "Tier 2 must resolve {{title}}");
+
+    // 12c. Tier 3: Standalone Fallback (neither Templater nor Core Templates) -> valid YAML even with complex inline `<% ... %>`
+    const emptyMockApp = { plugins: { plugins: {} }, internalPlugins: { plugins: {} } };
+    const tier3Res = await te.renderTemplateContent(
+        emptyMockApp,
+        { path: "Templates/Standard.md", basename: "Standard" },
+        inlineAliasesTemplate,
+        { fileName: "202612151430 - Elektrodynamik: Felder", rawTitle: "Elektrodynamik: Felder", now: fixedDate }
+    );
+    assert.strictEqual(tier3Res.engineUsed, "fallback");
+    assert(!tier3Res.content.includes("<%"), "Tier 3 YAML sanitizer must strip unresolved inline <% ... %> in frontmatter");
+    assert(tier3Res.content.includes('"created date": 15.12.2026 14:30'), "Tier 3 must resolve tp.date.now");
+    const tier3Merged = cores.createAtomicNotes.createUpperPartOfTemplate(
+        tier3Res.content,
+        ["202612011000 - Physik"],
+        ["Elektrodynamik: Felder"]
+    );
+    assert(
+        tier3Merged.includes('aliases:\n  - "Elektrodynamik: Felder"'),
+        "Tier 3 + Smart-merge must YAML-quote aliases containing colons"
+    );
+    assert(!tier3Merged.includes("<%"), "Merged frontmatter must be 100% valid YAML without <% remnants");
+
+    // 12d. Templater runtime error -> graceful fallback without throwing
+    const brokenTemplaterApp = {
+        plugins: {
+            plugins: {
+                "templater-obsidian": {
+                    templater: {
+                        parse_template: async () => {
+                            throw new Error("Simulated Templater syntax error");
+                        }
+                    }
+                }
+            }
+        }
+    };
+    const errFallbackRes = await te.renderTemplateContent(
+        brokenTemplaterApp,
+        { path: "Templates/Standard.md", basename: "Standard" },
+        inlineAliasesTemplate,
+        { fileName: "202612151430 - Optik", rawTitle: "Optik", now: fixedDate, silent: true }
+    );
+    assert.strictEqual(errFallbackRes.templaterFailed, true);
+    assert.strictEqual(errFallbackRes.engineUsed, "fallback");
+    assert(!errFallbackRes.content.includes("<%"), "Fallback after Templater error must still produce valid YAML");
+
+    // 12e. End-to-end createAtomicNotes with inline `aliases:<% ... %>` template & body containing literal `<% code %>`
+    const atomicFiles = new Map();
+    const atomicTplFile = { path: "Templates/Standard.md", basename: "Standard", name: "Standard.md", extension: "md" };
+    const atomicSourceFile = { path: "Vorlesung.md", basename: "Vorlesung", name: "Vorlesung.md", extension: "md" };
+    atomicFiles.set(atomicTplFile.path, { ...atomicTplFile, content: inlineAliasesTemplate });
+    atomicFiles.set(atomicSourceFile.path, {
+        ...atomicSourceFile,
+        content: [
+            "# Wellenoptik",
+            "Hier ist ein Codebeispiel mit `<% literal_ejs_tag %>` im Body, das niemals ausgeführt werden darf."
+        ].join("\n")
+    });
+    const atomicMockApp = {
+        plugins: { plugins: {} },
+        internalPlugins: { plugins: {} },
+        vault: {
+            getAbstractFileByPath: (p) => atomicFiles.get(p) || null,
+            getMarkdownFiles: () => Array.from(atomicFiles.values()),
+            read: async (f) => (atomicFiles.get(f.path) || f).content || "",
+            create: async (p, content) => {
+                const entry = { path: p, basename: p.replace(/\.md$/, "").split("/").pop(), content };
+                atomicFiles.set(p, entry);
+                return entry;
+            },
+            modify: async (f, content) => {
+                const entry = atomicFiles.get(f.path) || f;
+                entry.content = content;
+                atomicFiles.set(f.path, entry);
+            }
+        },
+        metadataCache: { getFileCache: () => ({}) },
+        workspace: { getActiveFile: () => atomicSourceFile }
+    };
+    await cores.createAtomicNotes(
+        { app: atomicMockApp, date: { now: () => "202612151430" } },
+        {
+            sourceFile: atomicSourceFile.path,
+            templateFile: atomicTplFile.path,
+            existingTags: ["202612011000 - Physik"],
+            askContentHeading: false,
+            skipPrompt: true
+        }
+    );
+    const createdAtomic = atomicFiles.get("202612151430 - Wellenoptik.md");
+    assert(createdAtomic, "Atomic note '202612151430 - Wellenoptik.md' must be created");
+    assert(createdAtomic.content.includes("aliases:\n  - Wellenoptik"), "Atomic note must have clean YAML alias");
+    assert(
+        createdAtomic.content.includes("`<% literal_ejs_tag %>`"),
+        "Literal <% ... %> inside note body must never be executed or stripped"
+    );
+    const atomicFmOnly = createdAtomic.content.match(/^---\n([\s\S]*?)\n---/)[1];
+    assert(!atomicFmOnly.includes("<%"), "Atomic note frontmatter must contain zero unresolved <% tags");
 
     plugin.onunload();
     console.log("ACADEMIC_WORK_PLUGIN_TESTS_PASSED", {

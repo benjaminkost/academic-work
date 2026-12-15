@@ -12,6 +12,7 @@ const {
     Notice
 } = obsidian;
 
+const templateEngineMod = require("./cores/templateEngine.js");
 const findQuestionCalloutsMod = require("./cores/findQuestionCallouts.js");
 const insertPdfFootnoteMod = require("./cores/insertPdfFootnote.js");
 const createAtomicNotesMod = require("./cores/createAtomicNotes.js");
@@ -382,16 +383,7 @@ function getActiveMarkdownFile(app, plugin = null) {
  * (and automatically delegating `tp.file.create_new` to Templater if installed, with full standalone fallback).
  */
 function createNativeTpAdapter(app, plugin) {
-    const formatNow = (fmt = "YYYY-MM-DD") => {
-        if (typeof window !== "undefined" && typeof window.moment === "function") {
-            return window.moment().format(fmt);
-        }
-        return findQuestionCalloutsMod.resolveTemplaterPlaceholders(`<% tp.date.now("${fmt}") %>`, {
-            fileName: "",
-            rawTitle: "",
-            now: new Date()
-        });
-    };
+    const formatNow = (fmt = "YYYY-MM-DD") => templateEngineMod.formatDateWithPattern(fmt, new Date());
 
     const tp = {
         app,
@@ -406,29 +398,23 @@ function createNativeTpAdapter(app, plugin) {
         },
         file: {
             create_new: async (tplFile, filename, openNew = false, folderObj = null) => {
-                const templaterPlugin = app?.plugins?.plugins?.["templater-obsidian"];
-                const tpInternal = templaterPlugin?.templater?.current_functions_object?.file;
-                if (tpInternal && typeof tpInternal.create_new === "function") {
-                    try {
-                        return await tpInternal.create_new(tplFile, filename, openNew, folderObj);
-                    } catch (_) {}
-                }
-
                 const rawTpl = tplFile ? await app.vault.read(tplFile) : "";
                 const folderPath = typeof folderObj === "string"
                     ? folderObj
                     : (folderObj?.path && folderObj.path !== "/" ? folderObj.path : "");
-                const resolved = findQuestionCalloutsMod.resolveTemplaterPlaceholders(rawTpl, {
+                const rawTitle = filename.includes(" - ") ? filename.split(" - ").slice(1).join(" - ") : filename;
+
+                const rendered = await templateEngineMod.renderTemplateContent(app, tplFile || null, rawTpl, {
                     fileName: filename,
-                    rawTitle: filename.includes(" - ") ? filename.split(" - ").slice(1).join(" - ") : filename,
-                    folder: folderPath,
+                    rawTitle,
+                    folderPath,
                     now: new Date()
                 });
                 const targetPath = folderPath ? `${folderPath}/${filename}.md` : `${filename}.md`;
                 if (folderPath) {
                     await ensureFolderHierarchy(app, folderPath);
                 }
-                const created = await app.vault.create(targetPath, resolved);
+                const created = await app.vault.create(targetPath, rendered.content);
                 if (openNew && app.workspace?.getLeaf) {
                     const leaf = app.workspace.getLeaf(false);
                     if (leaf?.openFile) await leaf.openFile(created);
@@ -1001,15 +987,16 @@ class AcademicBatchCreateModal extends Modal {
                 const fileName = useTimestamp ? `${tsPrefix} - ${cleanTitle}` : cleanTitle;
                 const filePath = cleanFolder ? `${cleanFolder}/${fileName}.md` : `${fileName}.md`;
 
-                let finalContent = isBlank
-                    ? ""
-                    : findQuestionCalloutsMod.resolveTemplaterPlaceholders(tplContent, {
+                let finalContent = "";
+                if (!isBlank) {
+                    const rendered = await templateEngineMod.renderTemplateContent(this.app, tplFile, tplContent, {
                         fileName,
                         rawTitle: cleanTitle,
-                        folder: cleanFolder,
-                        now,
-                        tp
+                        folderPath: cleanFolder,
+                        now
                     });
+                    finalContent = rendered.content;
+                }
 
                 if (upNoteName) {
                     const aliasPart = upNoteName.includes(" - ") ? `|${upNoteName.split(" - ").slice(1).join(" - ")}` : "";
@@ -1463,6 +1450,7 @@ module.exports.createNativeTpAdapter = createNativeTpAdapter;
 module.exports.createBlankNotesBatch = createBlankNotesBatch;
 module.exports.VIEW_TYPE_QUESTIONS = VIEW_TYPE_QUESTIONS;
 module.exports.cores = {
+    templateEngine: templateEngineMod,
     findQuestionCallouts: findQuestionCalloutsMod,
     insertPdfFootnote: insertPdfFootnoteMod,
     createAtomicNotes: createAtomicNotesMod,

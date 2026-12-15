@@ -14,6 +14,7 @@
  */
 
 const findCalloutsMod = require("./findQuestionCallouts.js");
+const templateEngine = require("./templateEngine.js");
 
 function normalizeTagName(raw) {
     if (!raw || typeof raw !== "string") return "";
@@ -798,13 +799,13 @@ async function generateDifficultExercisesNote(app, tp, matchedNotes, opts = {}) 
     let renderedTemplate = "";
     if (tplFile) {
         const rawTpl = await app.vault.read(tplFile);
-        renderedTemplate = findCalloutsMod.resolveTemplaterPlaceholders(rawTpl, {
+        const rendered = await templateEngine.renderTemplateContent(app, tplFile, rawTpl, {
             fileName: finalBaseName,
             rawTitle,
-            folder,
-            now,
-            tp
+            folderPath: folder,
+            now
         });
+        renderedTemplate = rendered.content;
     } else {
         const dd = String(now.getDate()).padStart(2, "0");
         const mm = String(now.getMonth() + 1).padStart(2, "0");
