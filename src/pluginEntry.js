@@ -451,7 +451,10 @@ function createNativeTpAdapter(app, plugin) {
             insertPdfFootnote: (tpCtx, opts) => insertPdfFootnoteMod(tpCtx || tp, opts),
             findQuestionCallouts: (tpCtx, opts) => findQuestionCalloutsMod(tpCtx || tp, opts),
             moveNotesContainingMetadata: (tpCtx, opts) => moveNotesContainingMetadataMod(tpCtx || tp, opts),
-            createPdfFromTopics: (tpCtx, opts) => createPdfFromTopicsMod(tpCtx || tp, opts),
+            createPdfFromTopics: (tpCtx, opts) => createPdfFromTopicsMod(tpCtx || tp, {
+                sourcesHeadings: (plugin?.settings || DEFAULT_SETTINGS).sourcesHeadings,
+                ...opts
+            }),
             replaceUpLink: (tpCtx, opts) => replaceUpLinkMod(tpCtx || tp, opts),
             findDifficultExercises: (tpCtx, opts) => findDifficultExercisesMod(tpCtx || tp, {
                 exerciseNoteTag: (plugin?.settings || DEFAULT_SETTINGS).exerciseNoteTag,
@@ -1295,13 +1298,15 @@ class AcademicWorkPlugin extends Plugin {
             }
         });
 
-        // 10. Create Topic Summary & Outline PDF (replaces create-pdf-from-topics)
+        // 10. Create Topic Book / Hierarchical Overview Note (id kept backward-compatible)
         this.addCommand({
             id: "create-pdf-from-topics",
-            name: "Themen-Zusammenfassung & Gliederung als PDF erstellen",
+            name: "Themen-Übersichtsnotiz (Buch-Ansicht) erstellen",
             callback: async () => {
                 const tp = createNativeTpAdapter(this.app, this);
-                await createPdfFromTopicsMod(tp);
+                await createPdfFromTopicsMod(tp, {
+                    sourcesHeadings: this.settings.sourcesHeadings
+                });
             }
         });
 

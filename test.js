@@ -105,7 +105,7 @@ const lock = JSON.parse(fs.readFileSync(path.join(__dirname, "package-lock.json"
 const versions = JSON.parse(fs.readFileSync(path.join(__dirname, "versions.json"), "utf8"));
 assert.strictEqual(manifest.id, "academic-work");
 assert.strictEqual(manifest.name, "Academic Work");
-assert.strictEqual(manifest.version, "1.5.4");
+assert.strictEqual(manifest.version, "1.5.5");
 assert.strictEqual(pkg.version, manifest.version);
 assert.strictEqual(lock.version, manifest.version);
 assert.strictEqual(manifest.isDesktopOnly, false);
@@ -1041,6 +1041,90 @@ Text
     );
     const atomicFmOnly = createdAtomic.content.match(/^---\n([\s\S]*?)\n---/)[1];
     assert(!atomicFmOnly.includes("<%"), "Atomic note frontmatter must contain zero unresolved <% tags");
+
+    // 13. Topic Book (createPdfFromTopics): Note-only, Depth, Deduplication, Direct `requires` Chapter, End-only `Quellen`
+    const bookFiles = new Map();
+    const addBookFile = (basename, content, fm = {}) => {
+        const f = { path: `${basename}.md`, basename, name: `${basename}.md`, extension: "md", parent: { path: "" }, stat: { ctime: bookFiles.size + 1 }, content, fm };
+        bookFiles.set(f.path, f);
+        return f;
+    };
+    const fLinAlg = addBookFile("Lineare Algebra", "---\n---\nMatrizen und Vektoren.");
+    const fVektor = addBookFile("Vektoranalysis", "---\nrequires:\n  - \"[[Lineare Algebra]]\"\n---\nNabla-Operator[^1].\n\n# Quellen\n- [[Standardwerk.pdf]]\n[^1]: [[VektorBuch.pdf#page=5]]", { requires: ["[[Lineare Algebra]]"] });
+    const fShared = addBookFile("Maxwell-Gleichungen", "---\nup:\n  - \"[[Kapitel A]]\"\n  - \"[[Kapitel B]]\"\n---\nEINMALIGER_MAXWELL_TEXT[^1].\n\n## Quellen\n- [[Standardwerk.pdf]]\n- [[MaxwellSkript.pdf]]\n[^1]: [[MaxwellSkript.pdf#page=12]]", { up: ["[[Kapitel A]]", "[[Kapitel B]]"] });
+    const fDeepChild = addBookFile("Tiefes Detail", "---\nup:\n  - \"[[Maxwell-Gleichungen]]\"\n---\nTIEFE_3_INHALT.", { up: ["[[Maxwell-Gleichungen]]"] });
+    const fKapA = addBookFile("Kapitel A", "---\nrequires:\n  - \"[[Vektoranalysis]]\"\n  - \"[[Kapitel B]]\"\n---\nEinleitung A.", { requires: ["[[Vektoranalysis]]", "[[Kapitel B]]"] });
+    const fKapB = addBookFile("Kapitel B", "---\n---\nEinleitung B.");
+
+    let pdfExportCalled = false;
+    const bookMockApp = {
+        vault: {
+            getMarkdownFiles: () => Array.from(bookFiles.values()),
+            cachedRead: async (f) => (bookFiles.get(f.path) || f).content || "",
+            read: async (f) => (bookFiles.get(f.path) || f).content || "",
+            getAbstractFileByPath: (p) => bookFiles.get(p) || null,
+            create: async (p, content) => {
+                const entry = { path: p, basename: p.replace(/\.md$/, ""), content };
+                bookFiles.set(p, entry);
+                return entry;
+            },
+            modify: async (f, content) => {
+                const entry = bookFiles.get(f.path) || f;
+                entry.content = content;
+                bookFiles.set(f.path, entry);
+            }
+        },
+        metadataCache: { getFileCache: (f) => ({ frontmatter: f.fm || {} }) },
+        workspace: { getLeaf: () => ({ openFile: async () => {} }) },
+        commands: {
+            executeCommandById: (id) => {
+                if (id.includes("export-pdf")) pdfExportCalled = true;
+                return true;
+            }
+        }
+    };
+
+    const bookRes = await cores.createPdfFromTopics(
+        { app: bookMockApp, date: { now: () => "202612161600" } },
+        {
+            oberthemenNotes: [fKapA, fKapB],
+            maxDepth: 2,
+            skipPrompt: true,
+            skipSummaryPrompt: true,
+            fileName: "Test-Buch"
+        }
+    );
+
+    assert.strictEqual(pdfExportCalled, false, "createPdfFromTopics must NOT trigger PDF export dialog anymore");
+    const bookMd = bookRes.compiledContent;
+    assert(bookMd.includes("  - themenbuch"), "Frontmatter must use 'themenbuch' tag instead of 'export/pdf'");
+    assert(!bookMd.includes("export/pdf"), "Frontmatter must not contain 'export/pdf'");
+
+    // Chapter 1 = Grundlagen & Voraussetzungen (direct requires only: Vektoranalysis included, transitive Lineare Algebra excluded, Kapitel B already in main tree -> not duplicated!)
+    assert(bookMd.includes("# 1. Grundlagen & Voraussetzungen"), "Direct requires must form Chapter 1 before main chapters");
+    assert(bookMd.includes("## 1.1 Vektoranalysis"), "External direct requires note must be rendered under Chapter 1");
+    assert(!bookMd.includes("Matrizen und Vektoren."), "Transitive depth-2 requires (Lineare Algebra) must NOT be included");
+    assert(bookMd.includes("# 2. Kapitel A"), "Main chapters must start at 2. when requires chapter is present");
+    assert(bookMd.includes("# 3. Kapitel B"), "Second main chapter must be 3.");
+
+    // Zero redundancies: Maxwell-Gleichungen rendered once, cross-referenced on second branch
+    const maxwellOccurrences = (bookMd.match(/EINMALIGER_MAXWELL_TEXT/g) || []).length;
+    assert.strictEqual(maxwellOccurrences, 1, "Shared note with multiple up: parents must only be rendered once");
+    assert(bookMd.includes("→ *Siehe Abschnitt [2.1 Maxwell-Gleichungen](#sec-2-1-maxwell-gleichungen).*"), "Second occurrence must be a clickable cross-reference");
+
+    // Depth limit = 2: level-3 child (Tiefes Detail) must be excluded
+    assert(!bookMd.includes("TIEFE_3_INHALT"), "maxDepth: 2 must exclude level-3 descendants");
+
+    // Quellen only at the very end, deduplicated, with renumbered footnotes
+    const quellenMatches = bookMd.match(/^#+\s+Quellen\b/gm) || [];
+    assert.strictEqual(quellenMatches.length, 1, "There must be exactly ONE '# Quellen' section at the very end");
+    const quellenIdx = bookMd.indexOf("# Quellen");
+    assert(quellenIdx > bookMd.indexOf("# 3. Kapitel B"), "'# Quellen' must appear after the last chapter");
+    assert(bookMd.includes("- [Quellen](#sec-quellen)"), "TOC must contain clickable link to '# Quellen'");
+    const stdWerkCount = (bookMd.slice(quellenIdx).match(/Standardwerk\.pdf/g) || []).length;
+    assert.strictEqual(stdWerkCount, 1, "Identical sources across notes must be deduplicated in '# Quellen'");
+    assert(bookMd.slice(quellenIdx).includes("[^1]: [[VektorBuch.pdf#page=5]]"), "Renumbered footnote 1 must be in '# Quellen'");
+    assert(bookMd.slice(quellenIdx).includes("[^2]: [[MaxwellSkript.pdf#page=12]]"), "Renumbered footnote 2 must be in '# Quellen'");
 
     plugin.onunload();
     console.log("ACADEMIC_WORK_PLUGIN_TESTS_PASSED", {

@@ -1,8 +1,12 @@
 /**
- * Core Module: createPdfFromTopics
+ * Core Module: createPdfFromTopics (Topic Book / Hierarchical Overview Note)
  *
- * Generates a comprehensive, publication-ready summary document from overarching topic notes
- * (plus their hierarchical subtopics via `up` / `down` metadata) and triggers Obsidian's native PDF export.
+ * Compiles a book-like Markdown overview note from selected topic notes
+ * (traversing downward via `up` / `down` metadata up to a configurable max depth):
+ *  - Dedicated "Grundlagen & Voraussetzungen" chapter before the main part for direct `requires` (depth 1)
+ *  - Zero redundant sections (each Atomic Note is rendered once; subsequent occurrences become cross-references)
+ *  - Deduplicated "Quellen" & renumbered footnotes collected exclusively at the very end of the book
+ *  - Creates a clean Obsidian Markdown note (no automatic PDF export)
  */
 
 function cleanTitle(title) {
@@ -33,6 +37,95 @@ function stripUnterthemenSection(text) {
         /^\s*#+\s+Unterthemen\b[\s\S]*?(?:```\s*(?:\r?\n|$)|(?=^\s*#+\s|\Z))/m,
         ""
     ).trim();
+}
+
+const DEFAULT_SOURCES_HEADINGS = ["Quellen", "Sources", "Source", "Literatur", "Referenzen"];
+
+function parseSourcesHeadings(input) {
+    if (!input) return DEFAULT_SOURCES_HEADINGS;
+    if (Array.isArray(input)) {
+        const cleaned = input.map(s => String(s || "").trim()).filter(Boolean);
+        return cleaned.length > 0 ? cleaned : DEFAULT_SOURCES_HEADINGS;
+    }
+    const cleaned = String(input).split(/[,;\n]+/).map(s => s.trim()).filter(Boolean);
+    return cleaned.length > 0 ? cleaned : DEFAULT_SOURCES_HEADINGS;
+}
+
+/**
+ * Strips `# Quellen` / `## Sources` sections and footnote definition lines (`[^id]: ...`)
+ * from a note body so that all sources & footnotes can be collected once at the very end of the book.
+ *
+ * @param {string} text
+ * @param {string[]} [sourcesHeadings]
+ * @returns {{ body: string, generalSources: string[], footnoteDefs: string[] }}
+ */
+function extractAndStripSourcesAndFootnotes(text, sourcesHeadings = DEFAULT_SOURCES_HEADINGS) {
+    if (!text) return { body: "", generalSources: [], footnoteDefs: [] };
+
+    const headingSet = new Set(parseSourcesHeadings(sourcesHeadings).map(h => h.toLowerCase()));
+    const lines = text.replace(/\r\n?/g, "\n").split("\n");
+    const bodyLines = [];
+    const generalSources = [];
+    const footnoteDefs = [];
+
+    let inFence = false;
+    let inSourcesSection = false;
+    let sourcesHeadingLevel = 0;
+
+    for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+
+        if (/^\s*(```|~~~)/.test(line)) {
+            inFence = !inFence;
+            if (!inSourcesSection) {
+                bodyLines.push(line);
+            }
+            continue;
+        }
+
+        if (!inFence) {
+            const headingMatch = line.match(/^\s*(#{1,6})\s+(.*)$/);
+            if (headingMatch) {
+                const level = headingMatch[1].length;
+                const headingText = headingMatch[2].trim().replace(/:+$/, "").trim().toLowerCase();
+
+                if (inSourcesSection) {
+                    if (level <= sourcesHeadingLevel) {
+                        inSourcesSection = false;
+                    }
+                }
+
+                if (!inSourcesSection && headingSet.has(headingText)) {
+                    inSourcesSection = true;
+                    sourcesHeadingLevel = level;
+                    continue;
+                }
+            }
+
+            // Capture footnote definitions (both inside Quellen sections and anywhere in body)
+            if (/^\s*\[\^[a-zA-Z0-9_\-\.]+\]:/.test(line)) {
+                let defBlock = line;
+                while (i + 1 < lines.length && /^(?: {2,}|\t)\S/.test(lines[i + 1])) {
+                    i++;
+                    defBlock += "\n" + lines[i];
+                }
+                footnoteDefs.push(defBlock);
+                continue;
+            }
+        }
+
+        if (inSourcesSection) {
+            const trimmed = line.trim();
+            if (trimmed && !/^[-*_]{3,}$/.test(trimmed)) {
+                generalSources.push(trimmed);
+            }
+        } else {
+            bodyLines.push(line);
+        }
+    }
+
+    const cleanedBody = bodyLines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+    return { body: cleanedBody, generalSources, footnoteDefs };
 }
 
 function slugifyAnchor(str) {
@@ -521,9 +614,33 @@ function getRootFilesFromOutline(outlineItems) {
     return roots;
 }
 
-async function buildTopicTree(oberthemenFiles, app, outlineItems = []) {
+function renumberTree(roots, startIndex = 1) {
+    function applyNumbering(node, numbering, level) {
+        node.level = level;
+        node.numbering = numbering.includes(".") ? numbering : `${numbering}.`;
+        node.anchorId = slugifyAnchor(`sec-${numbering}-${node.title}`);
+        if (Array.isArray(node.children)) {
+            let childIdx = 1;
+            for (const child of node.children) {
+                applyNumbering(child, `${numbering}.${childIdx}`, level + 1);
+                childIdx++;
+            }
+        }
+    }
+
+    let rootIdx = startIndex;
+    for (const root of roots) {
+        applyNumbering(root, `${rootIdx}`, 1);
+        rootIdx++;
+    }
+}
+
+async function buildTopicTree(oberthemenFiles, app, outlineItems = [], options = {}) {
     const allFiles = app.vault.getMarkdownFiles();
     const metadataCache = app.metadataCache;
+    const maxDepth = (options.maxDepth !== undefined && options.maxDepth !== null && Number(options.maxDepth) > 0)
+        ? Number(options.maxDepth)
+        : Infinity;
 
     const fileDataMap = new Map();
     for (const file of allFiles) {
@@ -591,6 +708,10 @@ async function buildTopicTree(oberthemenFiles, app, outlineItems = []) {
 
     const explicitParentToChildren = buildExplicitParentToChildrenMap(outlineItems);
 
+    // Global map of already-rendered primary nodes (file.path -> node) to eliminate redundancies across branches
+    const seenPrimaryNodes = new Map();
+    const primaryNodesInOrder = [];
+
     function buildNode(file, level, numbering, parentPathList = []) {
         if (parentPathList.includes(file.path)) {
             return null;
@@ -600,6 +721,44 @@ async function buildTopicTree(oberthemenFiles, app, outlineItems = []) {
         const rawTitle = file.basename;
         const cleanName = cleanTitle(rawTitle);
         const anchorId = slugifyAnchor(`sec-${numbering}-${cleanName}`);
+
+        // If this note was already rendered in another branch, emit only a lightweight cross-reference node
+        if (seenPrimaryNodes.has(file.path)) {
+            return {
+                file,
+                title: cleanName,
+                rawTitle,
+                level,
+                numbering: numbering.includes(".") ? numbering : `${numbering}.`,
+                anchorId,
+                isCrossReference: true,
+                refTarget: seenPrimaryNodes.get(file.path),
+                requiredNotes: [],
+                content: "",
+                children: []
+            };
+        }
+
+        const node = {
+            file,
+            title: cleanName,
+            rawTitle,
+            level,
+            numbering: numbering.includes(".") ? numbering : `${numbering}.`,
+            anchorId,
+            isCrossReference: false,
+            requiredNotes: data?.requiredNotes || [],
+            content: data?.content || "",
+            children: []
+        };
+
+        seenPrimaryNodes.set(file.path, node);
+        primaryNodesInOrder.push(node);
+
+        // Stop descending once maxDepth is reached
+        if (level >= maxDepth) {
+            return node;
+        }
 
         const explicitChildFiles = explicitParentToChildren.get(file.path) || [];
         const metaChildFiles = metadataParentToChildren.get(file.path) || [];
@@ -635,7 +794,6 @@ async function buildTopicTree(oberthemenFiles, app, outlineItems = []) {
         });
 
         const currentPathList = [...parentPathList, file.path];
-        const children = [];
         let childIndex = 1;
 
         for (const childFile of childFiles) {
@@ -643,22 +801,12 @@ async function buildTopicTree(oberthemenFiles, app, outlineItems = []) {
             const childNumbering = `${numbering}.${childIndex}`;
             const childNode = buildNode(childFile, level + 1, childNumbering, currentPathList);
             if (childNode) {
-                children.push(childNode);
+                node.children.push(childNode);
                 childIndex++;
             }
         }
 
-        return {
-            file,
-            title: cleanName,
-            rawTitle,
-            level,
-            numbering: numbering.includes(".") ? numbering : `${numbering}.`,
-            anchorId,
-            requiredNotes: data?.requiredNotes || [],
-            content: data?.content || "",
-            children
-        };
+        return node;
     }
 
     const roots = [];
@@ -677,19 +825,95 @@ async function buildTopicTree(oberthemenFiles, app, outlineItems = []) {
         }
     }
 
+    // Collect direct `requires` (depth 1 only) from all primary nodes that are NOT already in the main tree
+    if (options.includeRequiresSection !== false) {
+        const externalRequiresFiles = [];
+        const seenReqPaths = new Set();
+
+        const resolveReqToFile = (reqStr) => {
+            if (!reqStr) return null;
+            for (const [, fData] of fileDataMap.entries()) {
+                if (isChildOf([reqStr], fData.file)) {
+                    return fData.file;
+                }
+            }
+            return null;
+        };
+
+        for (const primaryNode of primaryNodesInOrder) {
+            for (const reqStr of (primaryNode.requiredNotes || [])) {
+                const resolvedFile = resolveReqToFile(reqStr);
+                if (!resolvedFile) continue;
+                if (seenPrimaryNodes.has(resolvedFile.path)) continue;
+                if (seenReqPaths.has(resolvedFile.path)) continue;
+                seenReqPaths.add(resolvedFile.path);
+                externalRequiresFiles.push(resolvedFile);
+            }
+        }
+
+        if (externalRequiresFiles.length > 0) {
+            const reqSectionTitle = options.requiresTitle || "Grundlagen & Voraussetzungen";
+            const reqChildren = externalRequiresFiles.map((reqFile, idx) => {
+                const reqData = fileDataMap.get(reqFile.path);
+                const reqClean = cleanTitle(reqFile.basename);
+                return {
+                    file: reqFile,
+                    title: reqClean,
+                    rawTitle: reqFile.basename,
+                    level: 2,
+                    numbering: `1.${idx + 1}`,
+                    anchorId: slugifyAnchor(`sec-1.${idx + 1}-${reqClean}`),
+                    isCrossReference: false,
+                    isRequiresItem: true,
+                    requiredNotes: [],
+                    content: reqData?.content || "",
+                    children: []
+                };
+            });
+
+            const requiresChapter = {
+                file: null,
+                title: reqSectionTitle,
+                rawTitle: reqSectionTitle,
+                level: 1,
+                numbering: "1.",
+                anchorId: slugifyAnchor(`sec-1-${reqSectionTitle}`),
+                isVirtualSection: true,
+                isRequiresSection: true,
+                isCrossReference: false,
+                requiredNotes: [],
+                content: "",
+                children: reqChildren
+            };
+
+            // Prepend requires chapter as Chapter 1 and renumber all main chapters starting at 2
+            const fullTree = [requiresChapter, ...roots];
+            renumberTree(fullTree, 1);
+            return fullTree;
+        }
+    }
+
     return roots;
 }
 
-function generateClickableGliederung(tree) {
+function generateClickableGliederung(tree, options = {}) {
     const lines = [];
 
     function traverse(node, depth) {
         const indent = "  ".repeat(depth);
+
+        if (node.isCrossReference && node.refTarget) {
+            const targetAnchor = `#${node.refTarget.anchorId}`;
+            const targetLabel = `${node.refTarget.numbering} ${node.refTarget.title}`;
+            lines.push(`${indent}- ${node.numbering} ${node.title} *(→ siehe [${targetLabel}](${targetAnchor}))*`);
+            return;
+        }
+
         const headingAnchor = `#${node.anchorId}`;
         const label = `${node.numbering} ${node.title}`;
 
         let reqString = "";
-        if (node.requiredNotes && node.requiredNotes.length > 0) {
+        if (node.requiredNotes && node.requiredNotes.length > 0 && !options.hideInlineRequires) {
             const reqFormatted = node.requiredNotes
                 .map(r => (r.startsWith("[[") ? r : `[[${r}]]`))
                 .join(", ");
@@ -698,7 +922,7 @@ function generateClickableGliederung(tree) {
 
         lines.push(`${indent}- [${label}](${headingAnchor})${reqString}`);
 
-        for (const child of node.children) {
+        for (const child of (node.children || [])) {
             traverse(child, depth + 1);
         }
     }
@@ -707,20 +931,124 @@ function generateClickableGliederung(tree) {
         traverse(root, 0);
     }
 
+    if (options.includeSourcesEntry) {
+        lines.push(`- [${options.sourcesTitle || "Quellen"}](#sec-quellen)`);
+    }
+
     return lines.join("\n");
 }
 
 function compileDocument({ summary, tree, options = {} }) {
     const summaryTitle = options.summaryTitle || "Zusammenfassung";
     const tocTitle = options.tocTitle || "Gliederung";
-    const docTitle = options.docTitle || (tree.length > 0 ? tree.map(r => r.title).join(" & ") : "Themenübersicht");
+    const sourcesTitle = options.sourcesTitle || "Quellen";
+    const sourcesHeadings = parseSourcesHeadings(options.sourcesHeadings);
+    const nonVirtualRoots = tree.filter(r => !r.isVirtualSection);
+    const titleRoots = nonVirtualRoots.length > 0 ? nonVirtualRoots : tree;
+    const docTitle = options.docTitle || (titleRoots.length > 0 ? titleRoots.map(r => r.title).join(" & ") : "Themenübersicht");
+
+    // Index all primary nodes in the book so `Voraussetzungen:` callouts can link directly to their chapter anchor
+    const primaryNodeLookup = new Map();
+    function indexPrimaryNodes(nodes) {
+        for (const n of (nodes || [])) {
+            if (!n.isCrossReference && !n.isVirtualSection) {
+                const keys = [
+                    n.rawTitle,
+                    n.title,
+                    n.file?.basename,
+                    n.file?.path
+                ].filter(Boolean);
+                for (const k of keys) {
+                    const low = String(k).trim().toLowerCase();
+                    if (!primaryNodeLookup.has(low)) {
+                        primaryNodeLookup.set(low, n);
+                    }
+                    const cleaned = cleanTitle(k).toLowerCase();
+                    if (cleaned && !primaryNodeLookup.has(cleaned)) {
+                        primaryNodeLookup.set(cleaned, n);
+                    }
+                }
+            }
+            indexPrimaryNodes(n.children);
+        }
+    }
+    indexPrimaryNodes(tree);
+
+    const hasRequiresChapter = tree.some(r => r.isRequiresSection);
+
+    const chapterParts = [];
+    const collectedGeneralSources = [];
+    const seenGeneralSources = new Set();
+    const collectedFootnoteDefs = [];
+
+    function renderNodeContent(node) {
+        const headingLevel = Math.min(6, Math.max(1, node.level));
+        const headingPrefix = "#".repeat(headingLevel);
+
+        const sectionHeading = `<span id="${node.anchorId}"></span>\n${headingPrefix} ${node.numbering} ${node.title}`;
+        chapterParts.push(sectionHeading + "\n");
+
+        if (node.isCrossReference && node.refTarget) {
+            chapterParts.push(`→ *Siehe Abschnitt [${node.refTarget.numbering} ${node.refTarget.title}](#${node.refTarget.anchorId}).*\n\n`);
+            return;
+        }
+
+        if (node.requiredNotes && node.requiredNotes.length > 0) {
+            const reqFormatted = node.requiredNotes.map(r => {
+                const rawName = String(r).replace(/^\[\[/, "").replace(/\]\]$/, "").split("|")[0].split("#")[0].trim();
+                const targetNode = primaryNodeLookup.get(rawName.toLowerCase()) ||
+                                   primaryNodeLookup.get(cleanTitle(rawName).toLowerCase());
+                if (targetNode) {
+                    return `[${targetNode.numbering} ${targetNode.title}](#${targetNode.anchorId})`;
+                }
+                return r.startsWith("[[") ? r : `[[${r}]]`;
+            }).join(", ");
+            chapterParts.push(`> [!note] Voraussetzungen: ${reqFormatted}\n`);
+        }
+
+        if (!node.isVirtualSection) {
+            let body = deleteMetadataInString(node.content);
+            body = stripUnterthemenSection(body);
+            if (body.trim().length > 0) {
+                body = prefixFootnotesInNote(body, node.anchorId);
+                const extracted = extractAndStripSourcesAndFootnotes(body, sourcesHeadings);
+
+                for (const srcLine of extracted.generalSources) {
+                    const normKey = srcLine.toLowerCase();
+                    if (!seenGeneralSources.has(normKey)) {
+                        seenGeneralSources.add(normKey);
+                        collectedGeneralSources.push(srcLine);
+                    }
+                }
+                for (const fnDef of extracted.footnoteDefs) {
+                    collectedFootnoteDefs.push(fnDef);
+                }
+
+                if (extracted.body.length > 0) {
+                    const releveled = relevelMarkdownHeadings(extracted.body, headingLevel);
+                    chapterParts.push(releveled + "\n");
+                }
+            }
+        }
+
+        chapterParts.push("\n");
+
+        for (const child of (node.children || [])) {
+            renderNodeContent(child);
+        }
+    }
+
+    for (const root of tree) {
+        renderNodeContent(root);
+    }
+
+    const hasEndSources = collectedGeneralSources.length > 0 || collectedFootnoteDefs.length > 0;
 
     const parts = [];
-
     parts.push("---");
     parts.push(`title: "${docTitle.replace(/"/g, '\\"')}"`);
     parts.push(`date: "${new Date().toISOString().slice(0, 10)}"`);
-    parts.push("tags:\n  - export/pdf");
+    parts.push("tags:\n  - themenbuch");
     parts.push("---\n");
 
     parts.push(`# ${docTitle}\n`);
@@ -732,41 +1060,25 @@ function compileDocument({ summary, tree, options = {} }) {
     }
 
     parts.push(`## ${tocTitle}\n`);
-    const gliederung = generateClickableGliederung(tree);
+    const gliederung = generateClickableGliederung(tree, {
+        hideInlineRequires: hasRequiresChapter,
+        includeSourcesEntry: hasEndSources,
+        sourcesTitle
+    });
     parts.push(gliederung + "\n");
     parts.push("\n---\n");
 
-    function renderNodeContent(node) {
-        const headingLevel = Math.min(6, Math.max(1, node.level));
-        const headingPrefix = "#".repeat(headingLevel);
+    parts.push(chapterParts.join("\n"));
 
-        const sectionHeading = `<span id="${node.anchorId}"></span>\n${headingPrefix} ${node.numbering} ${node.title}`;
-        parts.push(sectionHeading + "\n");
-
-        if (node.requiredNotes && node.requiredNotes.length > 0) {
-            const reqFormatted = node.requiredNotes
-                .map(r => (r.startsWith("[[") ? r : `[[${r}]]`))
-                .join(", ");
-            parts.push(`> [!note] Voraussetzungen: ${reqFormatted}\n`);
+    if (hasEndSources) {
+        parts.push("---\n");
+        parts.push(`<span id="sec-quellen"></span>\n# ${sourcesTitle}\n`);
+        if (collectedGeneralSources.length > 0) {
+            parts.push(collectedGeneralSources.join("\n") + "\n");
         }
-
-        let body = deleteMetadataInString(node.content);
-        body = stripUnterthemenSection(body);
-        if (body.trim().length > 0) {
-            body = prefixFootnotesInNote(body, node.anchorId);
-            const releveled = relevelMarkdownHeadings(body.trim(), headingLevel);
-            parts.push(releveled + "\n");
+        if (collectedFootnoteDefs.length > 0) {
+            parts.push(collectedFootnoteDefs.join("\n") + "\n");
         }
-
-        parts.push("\n");
-
-        for (const child of node.children) {
-            renderNodeContent(child);
-        }
-    }
-
-    for (const root of tree) {
-        renderNodeContent(root);
     }
 
     const fullText = parts.join("\n");
@@ -1002,10 +1314,54 @@ function createPdfFromTopics(tp, options = {}) {
             return "";
         }
 
-        notify(`Erstelle hierarchischen Baum für ${selectedOberthemen.length} Oberthema/Oberthemen...`);
+        // 2b. Configurable maximum depth (direction is always downward)
+        let maxDepth = (options.maxDepth !== undefined && options.maxDepth !== null)
+            ? Number(options.maxDepth)
+            : Infinity;
 
-        // 3. Build hierarchy & compile document
-        const topicTree = await buildTopicTree(selectedOberthemen, app, outlineItems);
+        if (options.maxDepth === undefined && !options.skipPrompt && tp.system) {
+            const depthChoices = [
+                "Unbegrenzt (alle Ebenen) [Standard]",
+                "Tiefe 1 (nur gewählte Notizen)",
+                "Tiefe 2 (gewählte Notizen + direkte Unterthemen)",
+                "Tiefe 3",
+                "Tiefe 4",
+                "Tiefe 5",
+                "Eigene Tiefe eingeben...",
+                "Vorgang abbrechen"
+            ];
+            const depthValues = [Infinity, 1, 2, 3, 4, 5, "CUSTOM", "CANCEL"];
+            const chosenDepth = await tp.system.suggester(
+                depthChoices,
+                depthValues,
+                false,
+                "Wie tief soll die Hierarchie nach unten traversiert werden?"
+            );
+            if (chosenDepth === "CANCEL" || chosenDepth === undefined || chosenDepth === null) {
+                notify("Abgebrochen: Vorgang abgebrochen.");
+                return "";
+            }
+            if (chosenDepth === "CUSTOM") {
+                const customInput = await tp.system.prompt("Maximale Tiefe (Zahl >= 1, leer = unbegrenzt):", "");
+                if (customInput === null) {
+                    notify("Abgebrochen: Vorgang abgebrochen.");
+                    return "";
+                }
+                const parsedDepth = parseInt(String(customInput).trim(), 10);
+                maxDepth = (!Number.isNaN(parsedDepth) && parsedDepth >= 1) ? parsedDepth : Infinity;
+            } else {
+                maxDepth = chosenDepth;
+            }
+        }
+
+        notify(`Erstelle Themen-Übersichtsnotiz für ${selectedOberthemen.length} Oberthema/Oberthemen...`);
+
+        // 3. Build deduplicated hierarchy (incl. external direct `requires` chapter) & compile book note
+        const topicTree = await buildTopicTree(selectedOberthemen, app, outlineItems, {
+            maxDepth,
+            includeRequiresSection: options.includeRequiresSection !== false,
+            requiresTitle: options.requiresTitle
+        });
 
         const docTitle = options.docTitle || (inputNoteFile ? cleanTitle(inputNoteFile.basename) : undefined);
         const compiledDoc = compileDocument({
@@ -1031,7 +1387,7 @@ function createPdfFromTopics(tp, options = {}) {
             : (tp.date ? tp.date.now("YYYYMMDDHHmm") : "");
 
         const baseTitle = cleanTitle(referenceFile.basename);
-        let outFileName = options.fileName || `Zusammenfassung - ${baseTitle}`;
+        let outFileName = options.fileName || `Themenbuch - ${baseTitle}`;
         if (timestamp && !options.fileName) {
             outFileName += ` (${timestamp})`;
         }
@@ -1047,33 +1403,19 @@ function createPdfFromTopics(tp, options = {}) {
                 createdFile = await app.vault.create(outFilePath, compiledDoc);
             }
         } catch (err) {
-            console.error("Fehler beim Erstellen der PDF-Zusammenfassung:", err);
+            console.error("Fehler beim Erstellen der Themen-Übersichtsnotiz:", err);
             notify(`Fehler beim Erstellen der Datei: ${err.message}`);
             return "";
         }
 
-        // 4. Open file & trigger PDF export
+        // 4. Open generated Markdown note (no PDF export dialog)
         if (createdFile && app.workspace?.getLeaf) {
             const leaf = app.workspace.getLeaf(false);
             if (leaf && typeof leaf.openFile === "function") {
                 await leaf.openFile(createdFile);
             }
-
-            const shouldOpenPdf = options.openPdfDialog !== false;
-            if (shouldOpenPdf && app.commands?.executeCommandById) {
-                setTimeout(() => {
-                    const exported = app.commands.executeCommandById("app:export-pdf") ||
-                                     app.commands.executeCommandById("workspace:export-pdf");
-                    if (exported) {
-                        notify("PDF-Export geöffnet. Bitte Layout wählen und als PDF speichern.");
-                    } else {
-                        notify("Dokument erstellt. Wähle 'Als PDF exportieren' im Notizmenü.");
-                    }
-                }, 350);
-            } else {
-                notify(`Export-Dokument '${outFileName}.md' erstellt.`);
-            }
         }
+        notify(`Themen-Übersichtsnotiz '${outFileName}.md' erstellt.`);
 
         return {
             createdFile,
@@ -1126,3 +1468,5 @@ module.exports.extractUpLinks = extractUpLinks;
 module.exports.extractDownLinks = extractDownLinks;
 module.exports.extractRequiresLinks = extractRequiresLinks;
 module.exports.extractRequiredByLinks = extractRequiredByLinks;
+module.exports.extractAndStripSourcesAndFootnotes = extractAndStripSourcesAndFootnotes;
+module.exports.renumberTree = renumberTree;
