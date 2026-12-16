@@ -33,6 +33,7 @@ const DEFAULT_SETTINGS = {
     upPropertyName: "up",
     sourcesHeadings: "Quellen, Sources",
     stopHeadings: "Übungsaufgaben, Quellen, Referenz, Unterthemen",
+    topicBookExcludedHeadings: "",
     exerciseNoteTag: "aufgaben",
     difficultTaskTag: "schwer",
     defaultUseTimestamp: true,
@@ -453,6 +454,7 @@ function createNativeTpAdapter(app, plugin) {
             moveNotesContainingMetadata: (tpCtx, opts) => moveNotesContainingMetadataMod(tpCtx || tp, opts),
             createPdfFromTopics: (tpCtx, opts) => createPdfFromTopicsMod(tpCtx || tp, {
                 sourcesHeadings: (plugin?.settings || DEFAULT_SETTINGS).sourcesHeadings,
+                excludedHeadings: (plugin?.settings || DEFAULT_SETTINGS).topicBookExcludedHeadings,
                 ...opts
             }),
             replaceUpLink: (tpCtx, opts) => replaceUpLinkMod(tpCtx || tp, opts),
@@ -1116,6 +1118,17 @@ class AcademicWorkSettingTab extends PluginSettingTab {
                 }));
 
         new Setting(containerEl)
+            .setName("Ausgeschlossene Überschriften im Themenbuch")
+            .setDesc("Kommagetrennte Liste von Überschriften, deren Abschnitte (inkl. Unterabschnitte) beim Erstellen einer Themen-Übersichtsnotiz (Buch-Ansicht) ausgelassen werden.")
+            .addText(text => text
+                .setPlaceholder("z. B. Übungsaufgaben, Referenz, Aufgaben")
+                .setValue(this.plugin.settings.topicBookExcludedHeadings || "")
+                .onChange(async (value) => {
+                    this.plugin.settings.topicBookExcludedHeadings = value;
+                    await this.plugin.saveSettings();
+                }));
+
+        new Setting(containerEl)
             .setName("Aufgaben-Notiz-Tag")
             .setDesc("Standard-Tag, mit dem Aufgaben-Notizen für die Auswertung schwerer Teilaufgaben identifiziert werden (Standard: aufgaben).")
             .addText(text => text
@@ -1305,7 +1318,8 @@ class AcademicWorkPlugin extends Plugin {
             callback: async () => {
                 const tp = createNativeTpAdapter(this.app, this);
                 await createPdfFromTopicsMod(tp, {
-                    sourcesHeadings: this.settings.sourcesHeadings
+                    sourcesHeadings: this.settings.sourcesHeadings,
+                    excludedHeadings: this.settings.topicBookExcludedHeadings
                 });
             }
         });

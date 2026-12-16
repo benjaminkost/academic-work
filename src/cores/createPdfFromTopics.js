@@ -41,14 +41,73 @@ function stripUnterthemenSection(text) {
 
 const DEFAULT_SOURCES_HEADINGS = ["Quellen", "Sources", "Source", "Literatur", "Referenzen"];
 
-function parseSourcesHeadings(input) {
-    if (!input) return DEFAULT_SOURCES_HEADINGS;
+function parseHeadingList(input, fallback = []) {
+    if (!input) return fallback;
     if (Array.isArray(input)) {
         const cleaned = input.map(s => String(s || "").trim()).filter(Boolean);
-        return cleaned.length > 0 ? cleaned : DEFAULT_SOURCES_HEADINGS;
+        return cleaned.length > 0 ? cleaned : fallback;
     }
     const cleaned = String(input).split(/[,;\n]+/).map(s => s.trim()).filter(Boolean);
-    return cleaned.length > 0 ? cleaned : DEFAULT_SOURCES_HEADINGS;
+    return cleaned.length > 0 ? cleaned : fallback;
+}
+
+function parseSourcesHeadings(input) {
+    return parseHeadingList(input, DEFAULT_SOURCES_HEADINGS);
+}
+
+/**
+ * Strips any heading sections (including their nested sub-sections) whose title matches
+ * one of the user-configured `excludedHeadings` (case-insensitive).
+ * Respects fenced code blocks.
+ *
+ * @param {string} text
+ * @param {string|string[]} excludedHeadings
+ * @returns {string}
+ */
+function stripExcludedHeadingSections(text, excludedHeadings) {
+    if (!text) return "";
+    const excludedList = parseHeadingList(excludedHeadings, []);
+    if (excludedList.length === 0) return text;
+
+    const excludedSet = new Set(excludedList.map(h => h.replace(/^#+\s*/, "").replace(/:+$/, "").trim().toLowerCase()));
+    const lines = text.replace(/\r\n?/g, "\n").split("\n");
+    const keptLines = [];
+
+    let inFence = false;
+    let skipping = false;
+    let skipLevel = 0;
+
+    for (const line of lines) {
+        if (/^\s*(```|~~~)/.test(line)) {
+            inFence = !inFence;
+            if (!skipping) keptLines.push(line);
+            continue;
+        }
+
+        if (!inFence) {
+            const headingMatch = line.match(/^\s*(#{1,6})\s+(.*)$/);
+            if (headingMatch) {
+                const level = headingMatch[1].length;
+                const headingText = headingMatch[2].trim().replace(/:+$/, "").trim().toLowerCase();
+
+                if (skipping && level <= skipLevel) {
+                    skipping = false;
+                }
+
+                if (!skipping && excludedSet.has(headingText)) {
+                    skipping = true;
+                    skipLevel = level;
+                    continue;
+                }
+            }
+        }
+
+        if (!skipping) {
+            keptLines.push(line);
+        }
+    }
+
+    return keptLines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 
 /**
@@ -953,6 +1012,7 @@ function compileDocument({ summary, tree, options = {} }) {
     const tocTitle = options.tocTitle || "Gliederung";
     const sourcesTitle = options.sourcesTitle || "Quellen";
     const sourcesHeadings = parseSourcesHeadings(options.sourcesHeadings);
+    const excludedHeadings = parseHeadingList(options.excludedHeadings, []);
     const nonVirtualRoots = tree.filter(r => !r.isVirtualSection);
     const titleRoots = nonVirtualRoots.length > 0 ? nonVirtualRoots : tree;
     const docTitle = options.docTitle || (titleRoots.length > 0 ? titleRoots.map(r => r.title).join(" & ") : "Themenübersicht");
@@ -1021,6 +1081,9 @@ function compileDocument({ summary, tree, options = {} }) {
         if (!node.isVirtualSection) {
             let body = deleteMetadataInString(node.content);
             body = stripUnterthemenSection(body);
+            if (excludedHeadings.length > 0) {
+                body = stripExcludedHeadingSections(body, excludedHeadings);
+            }
             if (body.trim().length > 0) {
                 body = prefixFootnotesInNote(body, node.anchorId);
                 const extracted = extractAndStripSourcesAndFootnotes(body, sourcesHeadings);
@@ -1479,4 +1542,5 @@ module.exports.extractDownLinks = extractDownLinks;
 module.exports.extractRequiresLinks = extractRequiresLinks;
 module.exports.extractRequiredByLinks = extractRequiredByLinks;
 module.exports.extractAndStripSourcesAndFootnotes = extractAndStripSourcesAndFootnotes;
+module.exports.stripExcludedHeadingSections = stripExcludedHeadingSections;
 module.exports.renumberTree = renumberTree;

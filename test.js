@@ -105,7 +105,7 @@ const lock = JSON.parse(fs.readFileSync(path.join(__dirname, "package-lock.json"
 const versions = JSON.parse(fs.readFileSync(path.join(__dirname, "versions.json"), "utf8"));
 assert.strictEqual(manifest.id, "academic-work");
 assert.strictEqual(manifest.name, "Academic Work");
-assert.strictEqual(manifest.version, "1.5.6");
+assert.strictEqual(manifest.version, "1.5.7");
 assert.strictEqual(pkg.version, manifest.version);
 assert.strictEqual(lock.version, manifest.version);
 assert.strictEqual(manifest.isDesktopOnly, false);
@@ -1055,7 +1055,7 @@ Text
     const fShared = addBookFile("Maxwell-Gleichungen", "---\nup:\n  - \"[[Kapitel A]]\"\n  - \"[[Kapitel B]]\"\n---\nEINMALIGER_MAXWELL_TEXT[^1].\n\n## Quellen\n- [[Standardwerk.pdf]]\n- [[MaxwellSkript.pdf]]\n[^1]: [[MaxwellSkript.pdf#page=12]]", { up: ["[[Kapitel A]]", "[[Kapitel B]]"] });
     const fDeepChild = addBookFile("Tiefes Detail", "---\nup:\n  - \"[[Maxwell-Gleichungen]]\"\n---\nTIEFE_3_INHALT.", { up: ["[[Maxwell-Gleichungen]]"] });
     const fKapA = addBookFile("Kapitel A", "---\nrequires:\n  - \"[[Vektoranalysis]]\"\n  - \"[[Kapitel B]]\"\n---\nEinleitung A.", { requires: ["[[Vektoranalysis]]", "[[Kapitel B]]"] });
-    const fKapB = addBookFile("Kapitel B", "---\n---\nEinleitung B.");
+    const fKapB = addBookFile("Kapitel B", "---\n---\nEinleitung B.\n\n## Übungsaufgaben\nAufgabe 1\n### Teilaufgabe a\nLösung a\n\n## Fazit\nWichtiges Fazit.");
 
     let pdfExportCalled = false;
     const bookMockApp = {
@@ -1090,6 +1090,7 @@ Text
         {
             oberthemenNotes: [fKapA, fKapB],
             maxDepth: 2,
+            excludedHeadings: "Übungsaufgaben, Referenz",
             skipPrompt: true,
             skipSummaryPrompt: true,
             fileName: "Test-Buch"
@@ -1129,6 +1130,11 @@ Text
     assert.strictEqual(stdWerkCount, 1, "Identical sources across notes must be deduplicated in '# Quellen'");
     assert(bookMd.slice(quellenIdx).includes("[^1]: [[VektorBuch.pdf#page=5]]"), "Renumbered footnote 1 must be in '# Quellen'");
     assert(bookMd.slice(quellenIdx).includes("[^2]: [[MaxwellSkript.pdf#page=12]]"), "Renumbered footnote 2 must be in '# Quellen'");
+
+    // Excluded headings setting: 'Übungsaufgaben' + nested 'Teilaufgabe a' stripped, subsequent 'Fazit' kept!
+    assert(!bookMd.includes("Übungsaufgaben"), "Excluded heading 'Übungsaufgaben' must be stripped from Topic Book");
+    assert(!bookMd.includes("Lösung a"), "Nested sub-section under excluded heading must also be stripped");
+    assert(bookMd.includes("Wichtiges Fazit."), "Subsequent heading of equal level ('Fazit') must be preserved");
 
     plugin.onunload();
     console.log("ACADEMIC_WORK_PLUGIN_TESTS_PASSED", {
