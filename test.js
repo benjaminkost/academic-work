@@ -105,7 +105,7 @@ const lock = JSON.parse(fs.readFileSync(path.join(__dirname, "package-lock.json"
 const versions = JSON.parse(fs.readFileSync(path.join(__dirname, "versions.json"), "utf8"));
 assert.strictEqual(manifest.id, "academic-work");
 assert.strictEqual(manifest.name, "Academic Work");
-assert.strictEqual(manifest.version, "1.5.5");
+assert.strictEqual(manifest.version, "1.5.6");
 assert.strictEqual(pkg.version, manifest.version);
 assert.strictEqual(lock.version, manifest.version);
 assert.strictEqual(manifest.isDesktopOnly, false);
@@ -350,8 +350,8 @@ Text
         tree: sampleTree
     });
     assert(compiledPdfMd.includes("## Zusammenfassung"));
-    assert(compiledPdfMd.includes("- [1. Elektrostatik](#sec-1-elektrostatik) ([[Vektoranalysis]])"));
-    assert(compiledPdfMd.includes("  - [1.1 Gaußscher Satz](#sec-1-1-gaussscher-satz)"));
+    assert(compiledPdfMd.includes("- [[#1. Elektrostatik|1. Elektrostatik]] ([[Vektoranalysis]])"));
+    assert(compiledPdfMd.includes("  - [[#1.1 Gaußscher Satz|1.1 Gaußscher Satz]]"));
     assert(compiledPdfMd.includes("[^1]: [[BuchA.pdf#page=10]]"));
     assert(compiledPdfMd.includes("[^2]: [[BuchB.pdf#page=22]]"));
 
@@ -1044,8 +1044,9 @@ Text
 
     // 13. Topic Book (createPdfFromTopics): Note-only, Depth, Deduplication, Direct `requires` Chapter, End-only `Quellen`
     const bookFiles = new Map();
-    const addBookFile = (basename, content, fm = {}) => {
-        const f = { path: `${basename}.md`, basename, name: `${basename}.md`, extension: "md", parent: { path: "" }, stat: { ctime: bookFiles.size + 1 }, content, fm };
+    const addBookFile = (basename, content, fm = {}, folder = "Unterordner") => {
+        const path = folder ? `${folder}/${basename}.md` : `${basename}.md`;
+        const f = { path, basename, name: `${basename}.md`, extension: "md", parent: { path: folder }, stat: { ctime: bookFiles.size + 1 }, content, fm };
         bookFiles.set(f.path, f);
         return f;
     };
@@ -1096,11 +1097,14 @@ Text
     );
 
     assert.strictEqual(pdfExportCalled, false, "createPdfFromTopics must NOT trigger PDF export dialog anymore");
+    assert.strictEqual(bookRes.filePath, "Test-Buch.md", "Generated book note must be placed in the Vault root folder by default");
     const bookMd = bookRes.compiledContent;
     assert(bookMd.includes("  - themenbuch"), "Frontmatter must use 'themenbuch' tag instead of 'export/pdf'");
     assert(!bookMd.includes("export/pdf"), "Frontmatter must not contain 'export/pdf'");
+    assert(!bookMd.includes("<span id="), "Generated book note must not emit non-clickable HTML <span id> tags");
 
     // Chapter 1 = Grundlagen & Voraussetzungen (direct requires only: Vektoranalysis included, transitive Lineare Algebra excluded, Kapitel B already in main tree -> not duplicated!)
+    assert(bookMd.includes("- [[#1. Grundlagen & Voraussetzungen|1. Grundlagen & Voraussetzungen]]"), "TOC must use native clickable Obsidian heading wikilinks");
     assert(bookMd.includes("# 1. Grundlagen & Voraussetzungen"), "Direct requires must form Chapter 1 before main chapters");
     assert(bookMd.includes("## 1.1 Vektoranalysis"), "External direct requires note must be rendered under Chapter 1");
     assert(!bookMd.includes("Matrizen und Vektoren."), "Transitive depth-2 requires (Lineare Algebra) must NOT be included");
@@ -1110,7 +1114,7 @@ Text
     // Zero redundancies: Maxwell-Gleichungen rendered once, cross-referenced on second branch
     const maxwellOccurrences = (bookMd.match(/EINMALIGER_MAXWELL_TEXT/g) || []).length;
     assert.strictEqual(maxwellOccurrences, 1, "Shared note with multiple up: parents must only be rendered once");
-    assert(bookMd.includes("→ *Siehe Abschnitt [2.1 Maxwell-Gleichungen](#sec-2-1-maxwell-gleichungen).*"), "Second occurrence must be a clickable cross-reference");
+    assert(bookMd.includes("→ *Siehe Abschnitt [[#2.1 Maxwell-Gleichungen|2.1 Maxwell-Gleichungen]].*"), "Second occurrence must be a clickable native Obsidian heading wikilink");
 
     // Depth limit = 2: level-3 child (Tiefes Detail) must be excluded
     assert(!bookMd.includes("TIEFE_3_INHALT"), "maxDepth: 2 must exclude level-3 descendants");
@@ -1120,7 +1124,7 @@ Text
     assert.strictEqual(quellenMatches.length, 1, "There must be exactly ONE '# Quellen' section at the very end");
     const quellenIdx = bookMd.indexOf("# Quellen");
     assert(quellenIdx > bookMd.indexOf("# 3. Kapitel B"), "'# Quellen' must appear after the last chapter");
-    assert(bookMd.includes("- [Quellen](#sec-quellen)"), "TOC must contain clickable link to '# Quellen'");
+    assert(bookMd.includes("- [[#Quellen|Quellen]]"), "TOC must contain clickable native wikilink to '# Quellen'");
     const stdWerkCount = (bookMd.slice(quellenIdx).match(/Standardwerk\.pdf/g) || []).length;
     assert.strictEqual(stdWerkCount, 1, "Identical sources across notes must be deduplicated in '# Quellen'");
     assert(bookMd.slice(quellenIdx).includes("[^1]: [[VektorBuch.pdf#page=5]]"), "Renumbered footnote 1 must be in '# Quellen'");

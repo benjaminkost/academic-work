@@ -896,6 +896,15 @@ async function buildTopicTree(oberthemenFiles, app, outlineItems = [], options =
     return roots;
 }
 
+function formatInternalHeadingLink(headingText, displayLabel = null) {
+    const cleanHeading = String(headingText || "")
+        .replace(/[#|\[\]]/g, "")
+        .replace(/\s+/g, " ")
+        .trim();
+    const label = String(displayLabel || cleanHeading).trim();
+    return `[[#${cleanHeading}|${label}]]`;
+}
+
 function generateClickableGliederung(tree, options = {}) {
     const lines = [];
 
@@ -903,14 +912,14 @@ function generateClickableGliederung(tree, options = {}) {
         const indent = "  ".repeat(depth);
 
         if (node.isCrossReference && node.refTarget) {
-            const targetAnchor = `#${node.refTarget.anchorId}`;
             const targetLabel = `${node.refTarget.numbering} ${node.refTarget.title}`;
-            lines.push(`${indent}- ${node.numbering} ${node.title} *(→ siehe [${targetLabel}](${targetAnchor}))*`);
+            const targetLink = formatInternalHeadingLink(targetLabel);
+            lines.push(`${indent}- ${node.numbering} ${node.title} *(→ siehe ${targetLink})*`);
             return;
         }
 
-        const headingAnchor = `#${node.anchorId}`;
         const label = `${node.numbering} ${node.title}`;
+        const headingLink = formatInternalHeadingLink(label);
 
         let reqString = "";
         if (node.requiredNotes && node.requiredNotes.length > 0 && !options.hideInlineRequires) {
@@ -920,7 +929,7 @@ function generateClickableGliederung(tree, options = {}) {
             reqString = ` (${reqFormatted})`;
         }
 
-        lines.push(`${indent}- [${label}](${headingAnchor})${reqString}`);
+        lines.push(`${indent}- ${headingLink}${reqString}`);
 
         for (const child of (node.children || [])) {
             traverse(child, depth + 1);
@@ -932,7 +941,8 @@ function generateClickableGliederung(tree, options = {}) {
     }
 
     if (options.includeSourcesEntry) {
-        lines.push(`- [${options.sourcesTitle || "Quellen"}](#sec-quellen)`);
+        const srcTitle = options.sourcesTitle || "Quellen";
+        lines.push(`- ${formatInternalHeadingLink(srcTitle)}`);
     }
 
     return lines.join("\n");
@@ -985,11 +995,12 @@ function compileDocument({ summary, tree, options = {} }) {
         const headingLevel = Math.min(6, Math.max(1, node.level));
         const headingPrefix = "#".repeat(headingLevel);
 
-        const sectionHeading = `<span id="${node.anchorId}"></span>\n${headingPrefix} ${node.numbering} ${node.title}`;
+        const sectionHeading = `${headingPrefix} ${node.numbering} ${node.title}`;
         chapterParts.push(sectionHeading + "\n");
 
         if (node.isCrossReference && node.refTarget) {
-            chapterParts.push(`→ *Siehe Abschnitt [${node.refTarget.numbering} ${node.refTarget.title}](#${node.refTarget.anchorId}).*\n\n`);
+            const targetLabel = `${node.refTarget.numbering} ${node.refTarget.title}`;
+            chapterParts.push(`→ *Siehe Abschnitt ${formatInternalHeadingLink(targetLabel)}.*\n\n`);
             return;
         }
 
@@ -999,7 +1010,8 @@ function compileDocument({ summary, tree, options = {} }) {
                 const targetNode = primaryNodeLookup.get(rawName.toLowerCase()) ||
                                    primaryNodeLookup.get(cleanTitle(rawName).toLowerCase());
                 if (targetNode) {
-                    return `[${targetNode.numbering} ${targetNode.title}](#${targetNode.anchorId})`;
+                    const targetLabel = `${targetNode.numbering} ${targetNode.title}`;
+                    return formatInternalHeadingLink(targetLabel);
                 }
                 return r.startsWith("[[") ? r : `[[${r}]]`;
             }).join(", ");
@@ -1072,7 +1084,7 @@ function compileDocument({ summary, tree, options = {} }) {
 
     if (hasEndSources) {
         parts.push("---\n");
-        parts.push(`<span id="sec-quellen"></span>\n# ${sourcesTitle}\n`);
+        parts.push(`# ${sourcesTitle}\n`);
         if (collectedGeneralSources.length > 0) {
             parts.push(collectedGeneralSources.join("\n") + "\n");
         }
@@ -1371,10 +1383,8 @@ function createPdfFromTopics(tp, options = {}) {
         });
 
         const referenceFile = inputNoteFile || selectedOberthemen[0];
-        let targetFolder = options.targetFolder;
-        if (!targetFolder) {
-            targetFolder = referenceFile.parent?.path || "";
-        }
+        // Default to Vault root folder ("") unless an explicit targetFolder is provided
+        let targetFolder = typeof options.targetFolder === "string" ? options.targetFolder : "";
         if (targetFolder === "/") targetFolder = "";
         targetFolder = targetFolder.replace(/^\/+|\/+$/g, "");
 
