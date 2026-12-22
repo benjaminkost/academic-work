@@ -22,14 +22,12 @@ const moveNotesContainingMetadataMod = require("./cores/moveNotesContainingMetad
 const createPdfFromTopicsMod = require("./cores/createPdfFromTopics.js");
 const replaceUpLinkMod = require("./cores/replaceUpLink.js");
 const findDifficultExercisesMod = require("./cores/findDifficultExercises.js");
-const searchVaultMod = require("./cores/searchVault.js");
 
 const VIEW_TYPE_QUESTIONS = "academic-work-questions-view";
 
 const DEFAULT_SETTINGS = {
     templateFolder: "",
     defaultTargetFolder: "",
-    searchIndexFolder: "",
     upPropertyName: "up",
     sourcesHeadings: "Quellen, Sources",
     stopHeadings: "Übungsaufgaben, Quellen, Referenz, Unterthemen",
@@ -452,6 +450,7 @@ function createNativeTpAdapter(app, plugin) {
             insertPdfFootnote: (tpCtx, opts) => insertPdfFootnoteMod(tpCtx || tp, opts),
             findQuestionCallouts: (tpCtx, opts) => findQuestionCalloutsMod(tpCtx || tp, opts),
             moveNotesContainingMetadata: (tpCtx, opts) => moveNotesContainingMetadataMod(tpCtx || tp, opts),
+            copyNotesContainingMetadata: (tpCtx, opts) => moveNotesContainingMetadataMod.copyNotesContainingMetadata(tpCtx || tp, opts),
             createPdfFromTopics: (tpCtx, opts) => createPdfFromTopicsMod(tpCtx || tp, {
                 sourcesHeadings: (plugin?.settings || DEFAULT_SETTINGS).sourcesHeadings,
                 excludedHeadings: (plugin?.settings || DEFAULT_SETTINGS).topicBookExcludedHeadings,
@@ -464,16 +463,6 @@ function createNativeTpAdapter(app, plugin) {
                 templateFolder: resolveEffectiveTemplateFolder(app, (plugin?.settings || DEFAULT_SETTINGS).templateFolder),
                 targetFolder: (plugin?.settings || DEFAULT_SETTINGS).defaultTargetFolder,
                 useTimestamp: (plugin?.settings || DEFAULT_SETTINGS).defaultUseTimestamp,
-                ...opts
-            }),
-            searchVault: (tpCtx, opts) => searchVaultMod(tpCtx || tp, {
-                templateFolder: resolveEffectiveTemplateFolder(app, (plugin?.settings || DEFAULT_SETTINGS).templateFolder),
-                searchIndexFolder: (plugin?.settings || DEFAULT_SETTINGS).searchIndexFolder,
-                ...opts
-            }),
-            searchVaultByTopicOrFormula: (tpCtx, opts) => searchVaultMod(tpCtx || tp, {
-                templateFolder: resolveEffectiveTemplateFolder(app, (plugin?.settings || DEFAULT_SETTINGS).templateFolder),
-                searchIndexFolder: (plugin?.settings || DEFAULT_SETTINGS).searchIndexFolder,
                 ...opts
             })
         }
@@ -1149,26 +1138,6 @@ class AcademicWorkSettingTab extends PluginSettingTab {
                     this.plugin.settings.difficultTaskTag = value.trim().replace(/^#+/, "") || "schwer";
                     await this.plugin.saveSettings();
                 }));
-
-        // ---- Vault Search Settings ----
-        containerEl.createEl("h3", { text: "Vault-Suche" });
-
-        new Setting(containerEl)
-            .setName("Optionaler Vektor-Index-Ordner")
-            .setDesc("Relativer Pfad im Vault zu einem lokalen Suchindex-Ordner (leer lassen für Live-Index bzw. automatische Erkennung).")
-            .addText(text => {
-                text
-                    .setPlaceholder("Leer = Live-Index / automatische Erkennung")
-                    .setValue(this.plugin.settings.searchIndexFolder || "")
-                    .onChange(async (value) => {
-                        this.plugin.settings.searchIndexFolder = value.trim();
-                        await this.plugin.saveSettings();
-                    });
-                attachFolderSuggest(this.app, text.inputEl, async (folder) => {
-                    this.plugin.settings.searchIndexFolder = folder;
-                    await this.plugin.saveSettings();
-                });
-            });
     }
 }
 
@@ -1311,6 +1280,16 @@ class AcademicWorkPlugin extends Plugin {
             }
         });
 
+        // 9b. Copy Referenced or Tagged Notes to Export Folder (incl. optional recursion & attachments)
+        this.addCommand({
+            id: "copy-notes-containing-metadata",
+            name: "Referenzierende oder getaggte Notizen kopieren (Export-Ordner)",
+            callback: async () => {
+                const tp = createNativeTpAdapter(this.app, this);
+                await moveNotesContainingMetadataMod.copyNotesContainingMetadata(tp);
+            }
+        });
+
         // 10. Create Topic Book / Hierarchical Overview Note (id kept backward-compatible)
         this.addCommand({
             id: "create-pdf-from-topics",
@@ -1350,29 +1329,8 @@ class AcademicWorkPlugin extends Plugin {
             }
         });
 
-        // 13. Hybrid Vault Search (Topics, Formulas & Metadata Filters)
-        this.addCommand({
-            id: "search-vault",
-            name: "Vault durchsuchen (Thema, Formel & Filter)",
-            callback: async () => {
-                await this.openVaultSearchModal();
-            }
-        });
-
         // Settings tab
         this.addSettingTab(new AcademicWorkSettingTab(this.app, this));
-
-        // Pre-warm search engine & metadata index silently after Obsidian finishes loading layout
-        if (typeof this.app?.workspace?.onLayoutReady === "function") {
-            this.app.workspace.onLayoutReady(() => {
-                setTimeout(() => {
-                    searchVaultMod.warmUpSearchCache(this.app, {
-                        templateFolder: this.getEffectiveTemplateFolder(),
-                        searchIndexFolder: this.settings.searchIndexFolder
-                    }).catch(() => {});
-                }, 600);
-            });
-        }
     }
 
     onunload() {
@@ -1390,15 +1348,6 @@ class AcademicWorkPlugin extends Plugin {
                 this.app.setting.openTabById(this.manifest.id);
             }
         }
-    }
-
-    async openVaultSearchModal(extraOptions = {}) {
-        const tp = createNativeTpAdapter(this.app, this);
-        return await searchVaultMod(tp, {
-            templateFolder: this.getEffectiveTemplateFolder(),
-            searchIndexFolder: this.settings.searchIndexFolder,
-            ...extraOptions
-        });
     }
 
     getStopHeadingsList() {
@@ -1442,7 +1391,7 @@ class AcademicWorkPlugin extends Plugin {
     async loadSettings() {
         const loaded = (typeof this.loadData === "function") ? await this.loadData() : null;
         this.settings = Object.assign({}, DEFAULT_SETTINGS, loaded || {});
-        for (const legacyKey of ["aiProvider", "aiTokens", "aiModels", "aiBaseUrls"]) {
+        for (const legacyKey of ["aiProvider", "aiTokens", "aiModels", "aiBaseUrls", "searchIndexFolder"]) {
             delete this.settings[legacyKey];
         }
     }
@@ -1476,9 +1425,9 @@ module.exports.cores = {
     createOverArchingNoteWithAtomicNotes: createOverArchingMod,
     createNumberedNotesWithTemplate: createNumberedNotesMod,
     moveNotesContainingMetadata: moveNotesContainingMetadataMod,
+    copyNotesContainingMetadata: moveNotesContainingMetadataMod.copyNotesContainingMetadata,
     createPdfFromTopics: createPdfFromTopicsMod,
     replaceUpLink: replaceUpLinkMod,
-    findDifficultExercises: findDifficultExercisesMod,
-    searchVault: searchVaultMod
+    findDifficultExercises: findDifficultExercisesMod
 };
 

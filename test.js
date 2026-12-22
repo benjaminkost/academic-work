@@ -105,7 +105,7 @@ const lock = JSON.parse(fs.readFileSync(path.join(__dirname, "package-lock.json"
 const versions = JSON.parse(fs.readFileSync(path.join(__dirname, "versions.json"), "utf8"));
 assert.strictEqual(manifest.id, "academic-work");
 assert.strictEqual(manifest.name, "Academic Work");
-assert.strictEqual(manifest.version, "1.5.7");
+assert.strictEqual(manifest.version, "2.0.0");
 assert.strictEqual(pkg.version, manifest.version);
 assert.strictEqual(lock.version, manifest.version);
 assert.strictEqual(manifest.isDesktopOnly, false);
@@ -153,11 +153,15 @@ assert.strictEqual(typeof AcademicWorkPlugin, "function");
         "create-numbered-notes-with-template",
         "bulk-create-blank-notes",
         "move-notes-containing-metadata",
+        "copy-notes-containing-metadata",
         "create-pdf-from-topics",
         "replace-up-link",
-        "find-difficult-exercises",
-        "search-vault"
+        "find-difficult-exercises"
     ]);
+
+    // Verify vault search was cleanly split out
+    assert.strictEqual(AcademicWorkPlugin.cores.searchVault, undefined, "cores.searchVault must be removed");
+    assert.strictEqual(plugin.settings.searchIndexFolder, undefined, "searchIndexFolder setting must be removed");
 
     // Verify sidebar ItemView & Settings tab registered
     assert(plugin._views.has("academic-work-questions-view"), "Sidebar view must be registered");
@@ -657,199 +661,6 @@ Text
     }
     assert(!/KI-Dienst|API-Token|generativelanguage/.test(mainJsContent), "No AI settings may remain in main.js");
 
-    // 11. Standalone Hybrid Vault Search
-    const searchNotesData = [
-        {
-            path: "Physik/Elektrische Flussdichte.md",
-            basename: "202601101200 - Elektrische Flussdichte",
-            parent: { path: "Physik" },
-            fm: { tags: ["elektrodynamik"], aliases: ["Verschiebungsdichte"], up: ["[[Elektrostatik]]"] },
-            content: [
-                "---",
-                "tags:",
-                "  - elektrodynamik",
-                "---",
-                "# Definition",
-                "Für eine Plattenanordnung gilt $\\vec{D} = \\frac{Q}{A} = \\varepsilon \\vec{E}$.",
-                "# Grenzflächen",
-                "Die Normalkomponente springt um die Flächenladungsdichte."
-            ].join("\n")
-        },
-        {
-            path: "Mathematik/Zuordnungssatz Fourier.md",
-            basename: "202602150900 - Zuordnungssatz Fourier",
-            parent: { path: "Mathematik" },
-            fm: { tags: ["analysis"], aliases: ["Symmetrie Fouriertransformation"] },
-            content: [
-                "---",
-                "tags:",
-                "  - analysis",
-                "---",
-                "# Gerade reellwertige Funktionen",
-                "Ist $f$ gerade und reellwertig, dann ist auch $\\hat{f}(\\omega) = 2 \\int_0^\\infty f(t)\\cos(\\omega t)\\,dt$ reell und gerade."
-            ].join("\n")
-        },
-        {
-            path: "Mechanik/Optische Phononen.md",
-            basename: "202603011400 - Optische Phononen",
-            parent: { path: "Mechanik" },
-            fm: { tags: ["festkoerper"] },
-            content: [
-                "---",
-                "tags:",
-                "  - festkoerper",
-                "---",
-                "# Zweiatomige Kette",
-                "Zwei unterschiedliche Massen $M_1, M_2$ schwingen im optischen Zweig gegenphasig zueinander."
-            ].join("\n")
-        }
-    ];
-
-    const searchFileMap = new Map();
-    const searchCacheMap = new Map();
-    for (const item of searchNotesData) {
-        const fObj = {
-            path: item.path,
-            basename: item.basename,
-            extension: "md",
-            parent: item.parent,
-            stat: { ctime: Date.now(), mtime: Date.now() },
-            content: item.content
-        };
-        searchFileMap.set(item.path, fObj);
-        searchCacheMap.set(item.path, { frontmatter: item.fm });
-    }
-
-    const searchMockApp = {
-        vault: {
-            getName: () => "unit-test-vault",
-            getMarkdownFiles: () => Array.from(searchFileMap.values()),
-            getAllFolders: () => [{ path: "Physik" }, { path: "Mathematik" }, { path: "Mechanik" }],
-            getAbstractFileByPath: (p) => searchFileMap.get(p) || null,
-            cachedRead: async (f) => f.content,
-            read: async (f) => f.content
-        },
-        metadataCache: {
-            getFileCache: (f) => searchCacheMap.get(f.path) || {},
-            resolvedLinks: {}
-        },
-        workspace: {}
-    };
-
-    // 11a. Formula equivalence search: $D=Q/A$ matches \vec{D} = \frac{Q}{A}
-    const formulaSearchRes = await cores.searchVault(
-        { app: searchMockApp },
-        { query: "$D=Q/A$", skipPrompt: true, forceReload: true }
-    );
-    assert(formulaSearchRes.results.length >= 1, "Formula search must return matches");
-    assert.strictEqual(formulaSearchRes.results[0].note.p, "Physik/Elektrische Flussdichte.md");
-
-    // 11b. Metadata filter + lexical search (#analysis)
-    const filteredSearchRes = await cores.searchVault(
-        { app: searchMockApp },
-        { query: "gerade Funktion Spektrum", filters: ["#analysis"], skipPrompt: true }
-    );
-    assert.strictEqual(filteredSearchRes.results.length, 1);
-    assert.strictEqual(filteredSearchRes.results[0].note.p, "Mathematik/Zuordnungssatz Fourier.md");
-
-    // 11c. LaTeX-Suite live inline expansion ($Q/$ -> $\frac{Q}{}$)
-    const expFrac = cores.searchVault.applyLatexSuiteLiveExpansion("Formel $Q/$", 10);
-    assert.strictEqual(expFrac.expanded, true);
-    assert.strictEqual(expFrac.value, "Formel $\\frac{Q}{}$");
-    assert.strictEqual(cores.searchVault.performAiVaultSearch, undefined, "AI search must be removed from searchVault");
-
-    // 11d. Enhanced LaTeX mathematical equivalences (\vec vs \mathbf vs \underline, rot/div/grad, derivatives, sub/sup order)
-    const { canonicalizeFormula, computeFormulaSimilarity, decomposeGermanCompound } = cores.searchVault;
-    assert.strictEqual(
-        canonicalizeFormula("\\nabla \\times \\vec{E} = -\\frac{\\partial \\vec{B}}{\\partial t}"),
-        canonicalizeFormula("\\operatorname{rot} \\mathbf{E} = -\\partial_t \\underline{B}"),
-        "Maxwell curl equation must canonicalize identically across \\nabla\\times / \\operatorname{rot} and \\partial_t"
-    );
-    assert.notStrictEqual(
-        canonicalizeFormula("\\nabla \\times \\vec{E}"),
-        canonicalizeFormula("\\nabla \\cdot \\vec{E}"),
-        "Curl (\\nabla\\times) and Divergence (\\nabla\\cdot) must never collide"
-    );
-    assert.strictEqual(
-        canonicalizeFormula("\\nabla \\cdot \\vec{D} = \\rho"),
-        canonicalizeFormula("\\mathrm{div}\\,\\mathbf{D} = \\varrho"),
-        "Divergence and rho/varrho must match identically"
-    );
-    assert.strictEqual(
-        canonicalizeFormula("\\operatorname{grad} \\varphi"),
-        canonicalizeFormula("\\nabla \\phi"),
-        "Gradient and nabla + phi/varphi must match identically"
-    );
-    assert.strictEqual(
-        canonicalizeFormula("\\dot{q} = I"),
-        canonicalizeFormula("\\frac{\\mathrm{d}q}{\\mathrm{d}t} = I"),
-        "Time dot derivative \\dot{q} must match dq/dt"
-    );
-    assert.strictEqual(
-        canonicalizeFormula("B^2_z + B_{\\text{max}}"),
-        canonicalizeFormula("B_z^2 + B_{max}"),
-        "Subscript/superscript ordering and text subscripts must canonicalize identically"
-    );
-    const reorderedFactorSim = computeFormulaSimilarity(
-        "\\frac{\\mu_0}{4\\pi} \\frac{I}{r}",
-        { af: ["B = \\frac{\\mu_0 I}{4\\pi r}"] }
-    );
-    assert(reorderedFactorSim.score >= 0.78, `Reordered product factors should score high, got ${reorderedFactorSim.score}`);
-
-    // 11e. German compound decomposition (Komposita), full-text long-section BM25 & vault-wide fuzzy search
-    const compSchleife = decomposeGermanCompound("Leiterschleife");
-    assert(compSchleife.includes("leiter") && compSchleife.includes("schleife"), "Leiterschleife must decompose into leiter + schleife");
-    const compDichte = decomposeGermanCompound("Flächenladungsdichte");
-    assert(compDichte.includes("ladung") && compDichte.includes("dichte"), "Flächenladungsdichte must decompose into ladung + dichte");
-
-    // Querying "Ladungsdichte" finds "Elektrische Flussdichte.md" via body compound "Flächenladungsdichte"
-    const compSearchRes = await cores.searchVault(
-        { app: searchMockApp },
-        { query: "Ladungsdichte", skipPrompt: true }
-    );
-    assert(compSearchRes.results.length >= 1 && compSearchRes.results[0].note.p === "Physik/Elektrische Flussdichte.md");
-
-    // Typo fuzzy search across body text ("gegenphasik" -> "gegenphasig" in Optische Phononen.md)
-    const fuzzyBodyRes = await cores.searchVault(
-        { app: searchMockApp },
-        { query: "gegenphasik", skipPrompt: true }
-    );
-    assert(fuzzyBodyRes.results.length >= 1 && fuzzyBodyRes.results[0].note.p === "Mechanik/Optische Phononen.md");
-
-    // 11f. Deep section >1300 chars + equivalent rot/partial_t formula & zero background Vault listeners
-    const longFiller = "In der Elektrodynamik betrachten wir ruhende und bewegte Konturen im Raum. ".repeat(18);
-    const deepFile = {
-        path: "Physik/Induktionsgesetz.md",
-        basename: "202612091200 - Induktionsgesetz",
-        extension: "md",
-        parent: { path: "Physik" },
-        stat: { ctime: Date.now(), mtime: Date.now(), size: 1800 },
-        content: [
-            "---",
-            "tags:",
-            "  - elektrodynamik",
-            "---",
-            "# Differentielle Form",
-            longFiller,
-            "Am Ende des langen Abschnitts steht die Wirbelstärke der Leiterschleife sowie $\\nabla \\times \\vec{E} = -\\frac{\\partial \\vec{B}}{\\partial t}$."
-        ].join("\n")
-    };
-    searchFileMap.set(deepFile.path, deepFile);
-    searchCacheMap.set(deepFile.path, { frontmatter: { tags: ["elektrodynamik"] } });
-
-    const deepFormulaHit = await cores.searchVault(
-        { app: searchMockApp },
-        { query: "$\\operatorname{rot} \\mathbf{E} = -\\partial_t \\mathbf{B}$", skipPrompt: true, forceReload: true }
-    );
-    assert(deepFormulaHit.results.length >= 1 && deepFormulaHit.results[0].note.p === "Physik/Induktionsgesetz.md", "Equivalent rot/partial_t formula must match \\nabla\\times\\vec{E}");
-
-    const deepTextHit = await cores.searchVault(
-        { app: searchMockApp },
-        { query: "Wirbelstärke Schleife", skipPrompt: true }
-    );
-    assert(deepTextHit.results.length >= 1 && deepTextHit.results[0].note.p === "Physik/Induktionsgesetz.md", "Deep paragraph >1300 chars and decompounded Leiterschleife must be found");
-    assert.strictEqual(cores.searchVault.registerSearchVaultEvents, undefined, "Real-time vault event indexing must be disabled");
-
     // 12. 3-Tier Template Engine (Templater -> Core Templates -> Standalone Fallback + Smart-Merge)
     const te = cores.templateEngine;
     assert(te && typeof te.renderTemplateContent === "function", "templateEngine core module must be exported");
@@ -1135,6 +946,100 @@ Text
     assert(!bookMd.includes("Übungsaufgaben"), "Excluded heading 'Übungsaufgaben' must be stripped from Topic Book");
     assert(!bookMd.includes("Lösung a"), "Nested sub-section under excluded heading must also be stripped");
     assert(bookMd.includes("Wichtiges Fazit."), "Subsequent heading of equal level ('Fazit') must be preserved");
+
+    // 14. Copy / Export Referenced or Tagged Notes + Attachments (copyNotesContainingMetadata)
+    const expFiles = new Map();
+    const expFolders = new Set();
+    const addExpMd = (path, content, fm = {}) => {
+        const name = path.split("/").pop();
+        const basename = name.replace(/\.md$/, "");
+        const parentPath = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
+        const f = { path, name, basename, extension: "md", parent: { path: parentPath }, content, fm };
+        expFiles.set(path, f);
+        return f;
+    };
+    const addExpBin = (path, binaryData) => {
+        const name = path.split("/").pop();
+        const basename = name.replace(/\.[^.]+$/, "");
+        const ext = name.split(".").pop();
+        const f = { path, name, basename, extension: ext, binaryData };
+        expFiles.set(path, f);
+        return f;
+    };
+
+    const expRoot = addExpMd("Notes/Elektrodynamik.md", "---\ntags:\n  - physik\n---\nHauptnotiz ![[feld.png]]", { tags: ["physik"] });
+    const expChild = addExpMd("Notes/Maxwell.md", "---\nup:\n  - \"[[Elektrodynamik]]\"\ntags:\n  - physik/em\n---\nKind-Notiz mit ![[skript.pdf#page=4]] und ![Grafik](assets/diagramm.jpg)", { up: ["[[Elektrodynamik]]"], tags: ["physik/em"] });
+    const expGrandChild = addExpMd("Notes/Induktion.md", "---\nup:\n  - \"[[Maxwell]]\"\n---\nEnkel-Notiz mit ![[feld.png]]", { up: ["[[Maxwell]]"] });
+    addExpMd("Notes/Unrelated.md", "---\ntags:\n  - biologie\n---\nAnderes Fach.", { tags: ["biologie"] });
+    addExpBin("assets/feld.png", new Uint8Array([1, 2, 3]));
+    addExpBin("assets/skript.pdf", new Uint8Array([4, 5, 6]));
+    addExpBin("assets/diagramm.jpg", new Uint8Array([7, 8, 9]));
+
+    const expMockApp = {
+        vault: {
+            getMarkdownFiles: () => Array.from(expFiles.values()).filter(f => f.extension === "md"),
+            getFiles: () => Array.from(expFiles.values()),
+            getAbstractFileByPath: (p) => expFiles.get(p) || (expFolders.has(p) ? { path: p, children: [] } : null),
+            createFolder: async (p) => { expFolders.add(p); },
+            cachedRead: async (f) => (expFiles.get(f.path) || f).content || "",
+            read: async (f) => (expFiles.get(f.path) || f).content || "",
+            readBinary: async (f) => (expFiles.get(f.path) || f).binaryData,
+            create: async (p, content) => addExpMd(p, content),
+            modify: async (f, content) => { f.content = content; expFiles.set(f.path, f); },
+            createBinary: async (p, data) => addExpBin(p, data),
+            modifyBinary: async (f, data) => { f.binaryData = data; expFiles.set(f.path, f); }
+        },
+        metadataCache: {
+            getFileCache: (f) => ({ frontmatter: f.fm || {} }),
+            getFirstLinkpathDest: (link) => {
+                const clean = link.split("/").pop();
+                return Array.from(expFiles.values()).find(f => f.path === link || f.name === clean) || null;
+            }
+        }
+    };
+
+    // 14a. Recursive copy (target note + children + grandchildren + deduplicated attachments)
+    const expRecRes = await cores.copyNotesContainingMetadata(
+        { app: expMockApp },
+        { filterType: "note", targetFile: expRoot, recursive: true, sourceFolder: null, skipPrompt: true }
+    );
+    assert.strictEqual(expRecRes.copiedCount, 3, "Recursive copy must export target note + child + grandchild");
+    assert.strictEqual(expRecRes.attachmentsCopiedCount, 3, "Must copy 3 deduplicated attachments (feld.png, skript.pdf, diagramm.jpg)");
+    assert.strictEqual(expRecRes.targetFolderPath, "Export/Elektrodynamik");
+    assert(expFiles.has("Export/Elektrodynamik/Elektrodynamik.md"));
+    assert(expFiles.has("Export/Elektrodynamik/Maxwell.md"));
+    assert(expFiles.has("Export/Elektrodynamik/Induktion.md"));
+    assert(!expFiles.has("Export/Elektrodynamik/Unrelated.md"));
+    assert(expFiles.has("Export/Elektrodynamik/attachments/feld.png"));
+    assert(expFiles.has("Export/Elektrodynamik/attachments/skript.pdf"));
+    assert(expFiles.has("Export/Elektrodynamik/attachments/diagramm.jpg"));
+    // Originals must remain untouched!
+    assert(expFiles.has("Notes/Elektrodynamik.md") && expFiles.has("Notes/Maxwell.md") && expFiles.has("Notes/Induktion.md"));
+
+    // 14b. Re-running recursive copy overwrites cleanly and ignores files already inside Export/Elektrodynamik
+    expChild.content = "---\nup:\n  - \"[[Elektrodynamik]]\"\ntags:\n  - physik/em\n---\nAKTUALISIERTER_INHALT ![[skript.pdf#page=4]]";
+    const expRerunRes = await cores.copyNotesContainingMetadata(
+        { app: expMockApp },
+        { filterType: "note", targetFile: expRoot, recursive: true, sourceFolder: null, skipPrompt: true }
+    );
+    assert.strictEqual(expRerunRes.copiedCount, 3, "Re-run must overwrite existing 3 notes without duplicating files inside Export/");
+    assert(expFiles.get("Export/Elektrodynamik/Maxwell.md").content.includes("AKTUALISIERTER_INHALT"), "Re-run must overwrite exported note with updated content");
+
+    // 14c. Direct-only note copy (without target note, without grandchild)
+    const expDirectRes = await cores.copyNotesContainingMetadata(
+        { app: expMockApp },
+        { filterType: "note", targetFile: expRoot, recursive: false, targetFolder: "Export/Direkt", sourceFolder: "Notes", skipPrompt: true }
+    );
+    assert.strictEqual(expDirectRes.copiedCount, 1, "Direct-only copy must export only direct child (Maxwell.md)");
+    assert(expFiles.has("Export/Direkt/Maxwell.md") && !expFiles.has("Export/Direkt/Induktion.md") && !expFiles.has("Export/Direkt/Elektrodynamik.md"));
+
+    // 14d. Tag-based copy (matches physik + nested physik/em)
+    const expTagRes = await cores.copyNotesContainingMetadata(
+        { app: expMockApp },
+        { filterType: "tag", targetTag: "physik", sourceFolder: "Notes", skipPrompt: true }
+    );
+    assert.strictEqual(expTagRes.copiedCount, 2, "Tag copy must match #physik and nested #physik/em");
+    assert.strictEqual(expTagRes.targetFolderPath, "Export/physik");
 
     plugin.onunload();
     console.log("ACADEMIC_WORK_PLUGIN_TESTS_PASSED", {

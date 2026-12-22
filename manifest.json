@@ -1,9 +1,9 @@
 {
   "id": "academic-work",
   "name": "Academic Work",
-  "version": "1.5.7",
+  "version": "2.0.0",
   "minAppVersion": "1.5.0",
-  "description": "Hybrid vault search (topics, LaTeX formulas & filters), callout sidebar, atomic note splitter, batch note creators, topic PDFs, and footnotes.",
+  "description": "Academic workflows for Obsidian: universal callout sidebar, atomic note splitter, batch note creators, difficult exercises finder, topic books, and footnotes.",
   "author": "benjaminkost",
   "authorUrl": "https://github.com/benjaminkost",
   "isDesktopOnly": false
