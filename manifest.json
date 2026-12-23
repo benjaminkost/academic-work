@@ -1,9 +1,9 @@
 {
   "id": "academic-work",
   "name": "Academic Work",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "minAppVersion": "1.5.0",
-  "description": "Academic workflows for Obsidian: universal callout sidebar, atomic note splitter, batch note creators, difficult exercises finder, topic books, and footnotes.",
+  "description": "Universal callout sidebar, atomic note splitter, batch note creators, difficult exercises finder, topic books, and source footnotes.",
   "author": "benjaminkost",
   "authorUrl": "https://github.com/benjaminkost",
   "isDesktopOnly": false

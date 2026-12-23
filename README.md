@@ -30,6 +30,28 @@
 
 ---
 
+## Installation
+
+### From Community Plugins (recommended)
+
+1. Open **Settings → Community plugins** in Obsidian.
+2. Select **Browse** and search for **Academic Work**.
+3. Select **Install**, then **Enable**.
+
+### Manual Installation
+
+1. Download `main.js`, `manifest.json`, and `styles.css` from the latest [GitHub Release](https://github.com/benjaminkost/academic-work/releases).
+2. Create the folder `<vault>/.obsidian/plugins/academic-work/` and copy the three files into it.
+3. Reload Obsidian and enable **Academic Work** under **Settings → Community plugins**.
+
+## Usage
+
+1. Open the **Command Palette** (`Cmd/Ctrl + P`) and type `Academic Work` to run any workflow (such as splitting headings into atomic notes, batch-creating notes, compiling a topic book, or inserting a source/PDF footnote).
+2. Click the **help-circle** ribbon icon (or run **Callouts direkt in der rechten Sidebar öffnen**) to browse and filter callouts in the right sidebar.
+3. Customize your template folder, default target folder, timestamp prefix, ignored headings, and exercise tags under **Settings → Academic Work**.
+
+---
+
 ## Commands
 
 | Command | Description |
