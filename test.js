@@ -30,6 +30,7 @@ const mockObsidian = {
         constructor() { this._controls = {}; }
         setName(n) { this.name = n; return this; }
         setDesc(d) { this.desc = d; return this; }
+        setHeading() { return this; }
         addText(cb) {
             const inputEl = { type: "text", value: "", trigger() {}, addEventListener() {} };
             const ctrl = {
@@ -105,7 +106,7 @@ const lock = JSON.parse(fs.readFileSync(path.join(__dirname, "package-lock.json"
 const versions = JSON.parse(fs.readFileSync(path.join(__dirname, "versions.json"), "utf8"));
 assert.strictEqual(manifest.id, "academic-work");
 assert.strictEqual(manifest.name, "Academic Work");
-assert.strictEqual(manifest.version, "2.0.2");
+assert.strictEqual(manifest.version, "2.1.0");
 assert.strictEqual(pkg.version, manifest.version);
 assert.strictEqual(lock.version, manifest.version);
 assert.strictEqual(manifest.isDesktopOnly, false);
@@ -1040,6 +1041,113 @@ Text
     );
     assert.strictEqual(expTagRes.copiedCount, 2, "Tag copy must match #physik and nested #physik/em");
     assert.strictEqual(expTagRes.targetFolderPath, "Export/physik");
+
+    // 15. Configurable Frontmatter Fields (structured-graph schema)
+    assert.deepStrictEqual(plugin.settings.upFields, ["up", "parent", "parents"]);
+    assert.deepStrictEqual(plugin.settings.downFields, ["down", "child", "childs"]);
+    assert.deepStrictEqual(plugin.settings.siblingFields, ["sibling", "siblings"]);
+    assert.deepStrictEqual(plugin.settings.requiresFields, ["requires"]);
+    assert.strictEqual(plugin.settings.labelField, "aliases");
+
+    // Verify SettingTab renders without error
+    const settingsContainer = { empty() {}, createEl() { return { style: {} }; } };
+    plugin._settingTabs[0].containerEl = settingsContainer;
+    plugin._settingTabs[0].display();
+
+    // 15a. Custom upFieldName & labelField in addUpToFrontmatter / createUpperPartOfTemplate
+    const customUpResult = cores.createAtomicNotes.addUpToFrontmatter("---\n---\nBody", ["ParentNote"], "oberthema");
+    assert(customUpResult.includes('oberthema:\n  - "[[ParentNote]]"'), "addUpToFrontmatter must write custom up key");
+    const customUpper = cores.createAtomicNotes.createUpperPartOfTemplate(
+        "---\n---\n",
+        ["ParentNote"],
+        ["Custom Title"],
+        false,
+        { upFields: ["oberthema"], labelField: "display_name" }
+    );
+    assert(customUpper.includes('oberthema:\n  - "[[ParentNote]]"'), "createUpperPartOfTemplate must use custom upFields[0]");
+    assert(customUpper.includes("display_name:\n  - Custom Title"), "createUpperPartOfTemplate must use custom labelField");
+
+    // 15b. Custom upFields in findQuestionCallouts.buildQuestionVaultIndex
+    const fmCalloutFiles = [
+        { path: "Notes/Child.md", basename: "Child", parent: { path: "Notes" }, stat: { ctime: Date.now() } }
+    ];
+    const fmCalloutApp = {
+        vault: { getMarkdownFiles: () => fmCalloutFiles },
+        metadataCache: {
+            getFileCache: () => ({ frontmatter: { oberthema: ["[[RootTopic]]"] } })
+        }
+    };
+    const customIdx = cores.findQuestionCallouts.buildQuestionVaultIndex(fmCalloutApp, { upFields: ["oberthema"] });
+    assert(customIdx.byPath.get("Notes/Child.md").upRaw.includes("RootTopic"), "buildQuestionVaultIndex must read custom upFields");
+
+    // 15c. Custom upFields in replaceUpLink
+    const oldP = { path: "Notes/OldParent.md", basename: "OldParent", name: "OldParent.md" };
+    const newP = { path: "Notes/NewParent.md", basename: "NewParent", name: "NewParent.md" };
+    const childFm = { oberthema: ["[[OldParent]]"] };
+    const childF = { path: "Notes/Child.md", basename: "Child", name: "Child.md" };
+    const replaceMockApp = {
+        vault: {
+            getMarkdownFiles: () => [oldP, newP, childF]
+        },
+        metadataCache: {
+            getFileCache: (f) => (f.path === childF.path ? { frontmatter: childFm } : { frontmatter: {} }),
+            getFirstLinkpathDest: (t) => (t === "OldParent" ? oldP : (t === "NewParent" ? newP : null))
+        },
+        fileManager: {
+            processFrontMatter: async (f, fn) => {
+                if (f.path === childF.path) fn(childFm);
+            }
+        },
+        workspace: { getActiveFile: () => oldP }
+    };
+    const replRes = await cores.replaceUpLink(
+        { app: replaceMockApp },
+        { oldUpNote: oldP, newUpNote: newP, selectAllMatches: true, upFields: ["oberthema"], silent: true }
+    );
+    assert.strictEqual(replRes.modifiedFilesCount, 1, "replaceUpLink must update custom upFields");
+    assert.deepStrictEqual(childFm.oberthema, ["[[NewParent]]"]);
+
+    // 15d. Custom requiresFields & upFields in createPdfFromTopics
+    const fmBookFiles = new Map();
+    const mkFmBook = (bn, content, fm = {}) => {
+        const f = { path: `Book/${bn}.md`, basename: bn, name: `${bn}.md`, extension: "md", parent: { path: "Book" }, stat: { ctime: fmBookFiles.size + 1 }, content, fm };
+        fmBookFiles.set(f.path, f);
+        return f;
+    };
+    const fmRoot = mkFmBook("Root", "---\n---\nROOT_TEXT", { voraussetzung: ["[[Basis]]"] });
+    mkFmBook("Basis", "---\n---\nBASIS_CUSTOM_TEXT");
+    mkFmBook("Unter", "---\n---\nUNTER_CUSTOM_TEXT", { oberthema: ["[[Root]]"] });
+    const fmBookApp = {
+        vault: {
+            getMarkdownFiles: () => Array.from(fmBookFiles.values()),
+            cachedRead: async (f) => f.content,
+            read: async (f) => f.content,
+            getAbstractFileByPath: (p) => fmBookFiles.get(p) || null,
+            create: async (p, content) => {
+                const e = { path: p, basename: p.replace(/\.md$/, ""), content };
+                fmBookFiles.set(p, e);
+                return e;
+            },
+            modify: async (f, content) => { f.content = content; }
+        },
+        metadataCache: { getFileCache: (f) => ({ frontmatter: f.fm || {} }) },
+        workspace: { getLeaf: () => ({ openFile: async () => {} }) }
+    };
+    const fmBookRes = await cores.createPdfFromTopics(
+        { app: fmBookApp, date: { now: () => "202612250100" } },
+        {
+            oberthemenNotes: [fmRoot],
+            maxDepth: 2,
+            upFields: ["oberthema"],
+            requiresFields: ["voraussetzung"],
+            skipSummaryPrompt: true,
+            fileName: "Custom-Book",
+            skipPrompt: true
+        }
+    );
+    const fmBookContent = fmBookRes.compiledContent;
+    assert(fmBookContent.includes("BASIS_CUSTOM_TEXT"), "createPdfFromTopics must follow custom requiresFields");
+    assert(fmBookContent.includes("UNTER_CUSTOM_TEXT"), "createPdfFromTopics must follow custom upFields");
 
     plugin.onunload();
     console.log("ACADEMIC_WORK_PLUGIN_TESTS_PASSED", {

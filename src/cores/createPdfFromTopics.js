@@ -297,29 +297,38 @@ function extractLinksForKeys(frontmatter, keys, content = "") {
     return result;
 }
 
-function extractUpLinks(frontmatter, content = "") {
-    return extractLinksForKeys(frontmatter, ["up", "parent", "mytags"], content);
+function extractUpLinks(frontmatter, content = "", customKeys = null) {
+    const keys = (Array.isArray(customKeys) && customKeys.length > 0)
+        ? customKeys
+        : ["up", "parent", "parents", "mytags"];
+    return extractLinksForKeys(frontmatter, keys, content);
 }
 
-function extractDownLinks(frontmatter, content = "") {
-    return extractLinksForKeys(frontmatter, ["down", "children", "subtopics", "unterthemen"], content);
+function extractDownLinks(frontmatter, content = "", customKeys = null) {
+    const keys = (Array.isArray(customKeys) && customKeys.length > 0)
+        ? customKeys
+        : ["down", "child", "childs", "children", "subtopics", "unterthemen"];
+    return extractLinksForKeys(frontmatter, keys, content);
 }
 
-function extractRequiresLinks(frontmatter, content = "") {
-    return extractLinksForKeys(frontmatter, [
-        "requires",
-        "required",
-        "requirements",
-        "required_notes",
-        "required notes",
-        "required Notes",
-        "Required Notes",
-        "prerequisites",
-        "prerequisite",
-        "voraussetzungen",
-        "voraussetzung",
-        "benoetigt"
-    ], content);
+function extractRequiresLinks(frontmatter, content = "", customKeys = null) {
+    const keys = (Array.isArray(customKeys) && customKeys.length > 0)
+        ? customKeys
+        : [
+            "requires",
+            "required",
+            "requirements",
+            "required_notes",
+            "required notes",
+            "required Notes",
+            "Required Notes",
+            "prerequisites",
+            "prerequisite",
+            "voraussetzungen",
+            "voraussetzung",
+            "benoetigt"
+        ];
+    return extractLinksForKeys(frontmatter, keys, content);
 }
 
 function extractRequiredByLinks(frontmatter, content = "") {
@@ -713,9 +722,9 @@ async function buildTopicTree(oberthemenFiles, app, outlineItems = [], options =
         } catch (_) {
             fileContent = "";
         }
-        const upLinks = extractUpLinks(frontmatter, fileContent);
-        const downLinks = extractDownLinks(frontmatter, fileContent);
-        const requiresLinks = extractRequiresLinks(frontmatter, fileContent);
+        const upLinks = extractUpLinks(frontmatter, fileContent, options.upFields);
+        const downLinks = extractDownLinks(frontmatter, fileContent, options.downFields);
+        const requiresLinks = extractRequiresLinks(frontmatter, fileContent, options.requiresFields);
         const requiredByLinks = extractRequiredByLinks(frontmatter, fileContent);
 
         fileDataMap.set(file.path, {
@@ -1435,7 +1444,10 @@ function createPdfFromTopics(tp, options = {}) {
         const topicTree = await buildTopicTree(selectedOberthemen, app, outlineItems, {
             maxDepth,
             includeRequiresSection: options.includeRequiresSection !== false,
-            requiresTitle: options.requiresTitle
+            requiresTitle: options.requiresTitle,
+            upFields: options.upFields,
+            downFields: options.downFields,
+            requiresFields: options.requiresFields
         });
 
         const docTitle = options.docTitle || (inputNoteFile ? cleanTitle(inputNoteFile.basename) : undefined);

@@ -29,6 +29,11 @@ const DEFAULT_SETTINGS = {
     templateFolder: "",
     defaultTargetFolder: "",
     upPropertyName: "up",
+    upFields: ["up", "parent", "parents"],
+    downFields: ["down", "child", "childs"],
+    siblingFields: ["sibling", "siblings"],
+    requiresFields: ["requires"],
+    labelField: "aliases",
     sourcesHeadings: "Quellen, Sources",
     stopHeadings: "Übungsaufgaben, Quellen, Referenz, Unterthemen",
     topicBookExcludedHeadings: "",
@@ -38,6 +43,38 @@ const DEFAULT_SETTINGS = {
     defaultConvertPdfLinksToFootnotes: true,
     showRibbonIcon: true
 };
+
+function parseCsvFields(value) {
+    if (Array.isArray(value)) {
+        return value.map(s => String(s || "").trim()).filter(Boolean);
+    }
+    return String(value || "")
+        .split(",")
+        .map(s => s.trim())
+        .filter(Boolean);
+}
+
+function getFrontmatterOptionsFromSettings(settings = DEFAULT_SETTINGS) {
+    const upFields = parseCsvFields(settings?.upFields);
+    const downFields = parseCsvFields(settings?.downFields);
+    const siblingFields = parseCsvFields(settings?.siblingFields);
+    const requiresFields = parseCsvFields(settings?.requiresFields);
+    const resolvedUp = upFields.length > 0 ? upFields : [...DEFAULT_SETTINGS.upFields];
+    const resolvedDown = downFields.length > 0 ? downFields : [...DEFAULT_SETTINGS.downFields];
+    const resolvedSiblings = siblingFields.length > 0 ? siblingFields : [...DEFAULT_SETTINGS.siblingFields];
+    const resolvedRequires = requiresFields.length > 0 ? requiresFields : [...DEFAULT_SETTINGS.requiresFields];
+    const labelField = typeof settings?.labelField === "string"
+        ? settings.labelField.trim()
+        : DEFAULT_SETTINGS.labelField;
+    return {
+        upFields: resolvedUp,
+        downFields: resolvedDown,
+        siblingFields: resolvedSiblings,
+        requiresFields: resolvedRequires,
+        labelField,
+        upPropertyName: resolvedUp[0] || "up"
+    };
+}
 
 function resolveEffectiveTemplateFolder(app, configuredFolder = "") {
     const explicit = String(configuredFolder || "").trim().replace(/^\/+|\/+$/g, "");
@@ -435,28 +472,38 @@ function createNativeTpAdapter(app, plugin) {
             createAtomicNotes: (tpCtx, opts) => createAtomicNotesMod(tpCtx || tp, {
                 templateFolder: resolveEffectiveTemplateFolder(app, (plugin?.settings || DEFAULT_SETTINGS).templateFolder),
                 targetFolder: (plugin?.settings || DEFAULT_SETTINGS).defaultTargetFolder,
+                ...getFrontmatterOptionsFromSettings(plugin?.settings || DEFAULT_SETTINGS),
                 ...opts
             }),
             createOverArchingNoteWithAtomicNotes: (tpCtx, opts) => createOverArchingMod(tpCtx || tp, {
                 templateFolder: resolveEffectiveTemplateFolder(app, (plugin?.settings || DEFAULT_SETTINGS).templateFolder),
                 targetFolder: (plugin?.settings || DEFAULT_SETTINGS).defaultTargetFolder,
+                ...getFrontmatterOptionsFromSettings(plugin?.settings || DEFAULT_SETTINGS),
                 ...opts
             }),
             createNumberedNotesWithTemplate: (tpCtx, opts) => createNumberedNotesMod(tpCtx || tp, {
                 templateFolder: resolveEffectiveTemplateFolder(app, (plugin?.settings || DEFAULT_SETTINGS).templateFolder),
                 targetFolder: (plugin?.settings || DEFAULT_SETTINGS).defaultTargetFolder,
+                ...getFrontmatterOptionsFromSettings(plugin?.settings || DEFAULT_SETTINGS),
                 ...opts
             }),
             insertPdfFootnote: (tpCtx, opts) => insertPdfFootnoteMod(tpCtx || tp, opts),
-            findQuestionCallouts: (tpCtx, opts) => findQuestionCalloutsMod(tpCtx || tp, opts),
+            findQuestionCallouts: (tpCtx, opts) => findQuestionCalloutsMod(tpCtx || tp, {
+                ...getFrontmatterOptionsFromSettings(plugin?.settings || DEFAULT_SETTINGS),
+                ...opts
+            }),
             moveNotesContainingMetadata: (tpCtx, opts) => moveNotesContainingMetadataMod(tpCtx || tp, opts),
             copyNotesContainingMetadata: (tpCtx, opts) => moveNotesContainingMetadataMod.copyNotesContainingMetadata(tpCtx || tp, opts),
             createPdfFromTopics: (tpCtx, opts) => createPdfFromTopicsMod(tpCtx || tp, {
                 sourcesHeadings: (plugin?.settings || DEFAULT_SETTINGS).sourcesHeadings,
                 excludedHeadings: (plugin?.settings || DEFAULT_SETTINGS).topicBookExcludedHeadings,
+                ...getFrontmatterOptionsFromSettings(plugin?.settings || DEFAULT_SETTINGS),
                 ...opts
             }),
-            replaceUpLink: (tpCtx, opts) => replaceUpLinkMod(tpCtx || tp, opts),
+            replaceUpLink: (tpCtx, opts) => replaceUpLinkMod(tpCtx || tp, {
+                ...getFrontmatterOptionsFromSettings(plugin?.settings || DEFAULT_SETTINGS),
+                ...opts
+            }),
             findDifficultExercises: (tpCtx, opts) => findDifficultExercisesMod(tpCtx || tp, {
                 exerciseNoteTag: (plugin?.settings || DEFAULT_SETTINGS).exerciseNoteTag,
                 difficultTaskTag: (plugin?.settings || DEFAULT_SETTINGS).difficultTaskTag,
@@ -497,7 +544,11 @@ class AcademicQuestionCalloutsView extends ItemView {
     async onOpen() {
         if (!this.currentPayload) {
             const tp = createNativeTpAdapter(this.app, this.plugin);
-            const vaultIndex = findQuestionCalloutsMod.buildQuestionVaultIndex(this.app);
+            const fmOpts = this.plugin.getFrontmatterOptions();
+            const vaultIndex = findQuestionCalloutsMod.buildQuestionVaultIndex(this.app, {
+                templateFolder: this.plugin.getEffectiveTemplateFolder(),
+                ...fmOpts
+            });
             const col = await findQuestionCalloutsMod.collectFilteredQuestions(this.app, vaultIndex, {
                 status: "all"
             });
@@ -940,7 +991,8 @@ class AcademicBatchCreateModal extends Modal {
                     upTopic: upNoteName || null,
                     targetFolder,
                     useTimestamp,
-                    addTag: addCodeTag
+                    addTag: addCodeTag,
+                    ...this.plugin.getFrontmatterOptions()
                 });
                 return;
             }
@@ -993,9 +1045,12 @@ class AcademicBatchCreateModal extends Modal {
                 }
 
                 if (upNoteName) {
+                    const fmOpts = this.plugin.getFrontmatterOptions();
+                    const primaryUpKey = fmOpts.upFields[0] || "up";
+                    const escapedUpKey = primaryUpKey.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
                     const aliasPart = upNoteName.includes(" - ") ? `|${upNoteName.split(" - ").slice(1).join(" - ")}` : "";
                     const upLine = `  - "[[${upNoteName}${aliasPart}]]"`;
-                    const regexForUpSection = /^up:[ \t]*(?:\r?\n((?:[ \t]+-.*(?:\r?\n|$))*))?/m;
+                    const regexForUpSection = new RegExp(`^${escapedUpKey}:[ \\t]*(?:\\r?\\n((?:[ \\t]+-.*(?:\\r?\\n|$))*))?`, "m");
                     if (regexForUpSection.test(finalContent)) {
                         finalContent = finalContent.replace(regexForUpSection, (_m, existing) => {
                             const existingLines = (existing || "")
@@ -1003,12 +1058,12 @@ class AcademicBatchCreateModal extends Modal {
                                 .filter(line => line.trim().length > 0 && !line.includes("<%"))
                                 .map(line => line + "\n")
                                 .join("");
-                            return `up:\n${existingLines}${upLine}\n`;
+                            return `${primaryUpKey}:\n${existingLines}${upLine}\n`;
                         });
                     } else if (/^---\r?\n[\s\S]*?\r?\n---/.test(finalContent)) {
-                        finalContent = finalContent.replace(/\r?\n---/, `\nup:\n${upLine}\n---`);
+                        finalContent = finalContent.replace(/\r?\n---/, `\n${primaryUpKey}:\n${upLine}\n---`);
                     } else if (isBlank) {
-                        finalContent = `---\nup:\n${upLine}\n---\n`;
+                        finalContent = `---\n${primaryUpKey}:\n${upLine}\n---\n`;
                     }
                 }
 
@@ -1138,6 +1193,70 @@ class AcademicWorkSettingTab extends PluginSettingTab {
                     this.plugin.settings.difficultTaskTag = value.trim().replace(/^#+/, "") || "schwer";
                     await this.plugin.saveSettings();
                 }));
+
+        // -------------------- Frontmatter-Felder --------------------
+        const fmHeading = new Setting(containerEl).setName("Frontmatter-Felder");
+        if (typeof fmHeading.setHeading === "function") fmHeading.setHeading();
+
+        new Setting(containerEl)
+            .setName("Eltern-Felder (up)")
+            .setDesc("Kommagetrennte YAML-Keys für übergeordnete Notizen (der erste Key wird beim Erstellen neuer Notizen geschrieben).")
+            .addText(text => text
+                .setPlaceholder("up, parent, parents")
+                .setValue((this.plugin.settings.upFields || DEFAULT_SETTINGS.upFields).join(", "))
+                .onChange(async (value) => {
+                    const parsed = parseCsvFields(value);
+                    this.plugin.settings.upFields = parsed.length > 0 ? parsed : [...DEFAULT_SETTINGS.upFields];
+                    this.plugin.settings.upPropertyName = this.plugin.settings.upFields[0] || "up";
+                    await this.plugin.saveSettings();
+                }));
+
+        new Setting(containerEl)
+            .setName("Kind-Felder (down)")
+            .setDesc("Kommagetrennte YAML-Keys für untergeordnete Notizen.")
+            .addText(text => text
+                .setPlaceholder("down, child, childs")
+                .setValue((this.plugin.settings.downFields || DEFAULT_SETTINGS.downFields).join(", "))
+                .onChange(async (value) => {
+                    const parsed = parseCsvFields(value);
+                    this.plugin.settings.downFields = parsed.length > 0 ? parsed : [...DEFAULT_SETTINGS.downFields];
+                    await this.plugin.saveSettings();
+                }));
+
+        new Setting(containerEl)
+            .setName("Geschwister-Felder (siblings)")
+            .setDesc("Kommagetrennte YAML-Keys für Geschwister-Notizen.")
+            .addText(text => text
+                .setPlaceholder("sibling, siblings")
+                .setValue((this.plugin.settings.siblingFields || DEFAULT_SETTINGS.siblingFields).join(", "))
+                .onChange(async (value) => {
+                    const parsed = parseCsvFields(value);
+                    this.plugin.settings.siblingFields = parsed.length > 0 ? parsed : [...DEFAULT_SETTINGS.siblingFields];
+                    await this.plugin.saveSettings();
+                }));
+
+        new Setting(containerEl)
+            .setName("Voraussetzungs-Felder (requires)")
+            .setDesc("Kommagetrennte YAML-Keys für vorausgesetzte Notizen (z. B. im Grundlagen-Kapitel des Themenbuchs).")
+            .addText(text => text
+                .setPlaceholder("requires")
+                .setValue((this.plugin.settings.requiresFields || DEFAULT_SETTINGS.requiresFields).join(", "))
+                .onChange(async (value) => {
+                    const parsed = parseCsvFields(value);
+                    this.plugin.settings.requiresFields = parsed.length > 0 ? parsed : [...DEFAULT_SETTINGS.requiresFields];
+                    await this.plugin.saveSettings();
+                }));
+
+        new Setting(containerEl)
+            .setName("Label- / Alias-Feld")
+            .setDesc("Frontmatter-Property für Anzeigenamen / Aliases (Standard: aliases).")
+            .addText(text => text
+                .setPlaceholder("aliases")
+                .setValue(this.plugin.settings.labelField !== undefined ? this.plugin.settings.labelField : DEFAULT_SETTINGS.labelField)
+                .onChange(async (value) => {
+                    this.plugin.settings.labelField = value.trim();
+                    await this.plugin.saveSettings();
+                }));
     }
 }
 
@@ -1223,7 +1342,8 @@ class AcademicWorkPlugin extends Plugin {
                 await createAtomicNotesMod(tp, {
                     templateFolder: this.getEffectiveTemplateFolder(),
                     targetFolder: this.settings.defaultTargetFolder,
-                    stopHeadings
+                    stopHeadings,
+                    ...this.getFrontmatterOptions()
                 });
             }
         });
@@ -1238,7 +1358,8 @@ class AcademicWorkPlugin extends Plugin {
                 await createOverArchingMod(tp, {
                     templateFolder: this.getEffectiveTemplateFolder(),
                     targetFolder: this.settings.defaultTargetFolder,
-                    stopHeadings
+                    stopHeadings,
+                    ...this.getFrontmatterOptions()
                 });
             }
         });
@@ -1298,7 +1419,8 @@ class AcademicWorkPlugin extends Plugin {
                 const tp = createNativeTpAdapter(this.app, this);
                 await createPdfFromTopicsMod(tp, {
                     sourcesHeadings: this.settings.sourcesHeadings,
-                    excludedHeadings: this.settings.topicBookExcludedHeadings
+                    excludedHeadings: this.settings.topicBookExcludedHeadings,
+                    ...this.getFrontmatterOptions()
                 });
             }
         });
@@ -1309,7 +1431,9 @@ class AcademicWorkPlugin extends Plugin {
             name: "'up'-Verlinkung in Kind-Notizen ersetzen",
             callback: async () => {
                 const tp = createNativeTpAdapter(this.app, this);
-                await replaceUpLinkMod(tp);
+                await replaceUpLinkMod(tp, {
+                    ...this.getFrontmatterOptions()
+                });
             }
         });
 
@@ -1361,12 +1485,17 @@ class AcademicWorkPlugin extends Plugin {
         return resolveEffectiveTemplateFolder(this.app, this.settings.templateFolder);
     }
 
+    getFrontmatterOptions() {
+        return getFrontmatterOptionsFromSettings(this.settings);
+    }
+
     async openQuestionCalloutsModal() {
         const tp = createNativeTpAdapter(this.app, this);
         await findQuestionCalloutsMod(tp, {
             templateFolder: this.getEffectiveTemplateFolder(),
             targetFolder: this.settings.defaultTargetFolder,
-            useTimestamp: this.settings.defaultUseTimestamp
+            useTimestamp: this.settings.defaultUseTimestamp,
+            ...this.getFrontmatterOptions()
         });
     }
 
@@ -1394,6 +1523,25 @@ class AcademicWorkPlugin extends Plugin {
         for (const legacyKey of ["aiProvider", "aiTokens", "aiModels", "aiBaseUrls", "searchIndexFolder"]) {
             delete this.settings[legacyKey];
         }
+        const hasCustomUpFields = Array.isArray(loaded?.upFields) && loaded.upFields.length > 0;
+        const upFields = parseCsvFields(this.settings.upFields);
+        this.settings.upFields = upFields.length > 0 ? upFields : [...DEFAULT_SETTINGS.upFields];
+        if (!hasCustomUpFields && typeof loaded?.upPropertyName === "string") {
+            const legacyUp = loaded.upPropertyName.trim();
+            if (legacyUp && legacyUp !== "up" && !this.settings.upFields.includes(legacyUp)) {
+                this.settings.upFields = [legacyUp, ...this.settings.upFields];
+            }
+        }
+        this.settings.upPropertyName = this.settings.upFields[0] || "up";
+        const downFields = parseCsvFields(this.settings.downFields);
+        this.settings.downFields = downFields.length > 0 ? downFields : [...DEFAULT_SETTINGS.downFields];
+        const siblingFields = parseCsvFields(this.settings.siblingFields);
+        this.settings.siblingFields = siblingFields.length > 0 ? siblingFields : [...DEFAULT_SETTINGS.siblingFields];
+        const requiresFields = parseCsvFields(this.settings.requiresFields);
+        this.settings.requiresFields = requiresFields.length > 0 ? requiresFields : [...DEFAULT_SETTINGS.requiresFields];
+        this.settings.labelField = typeof this.settings.labelField === "string"
+            ? this.settings.labelField.trim()
+            : DEFAULT_SETTINGS.labelField;
     }
 
     async saveSettings() {

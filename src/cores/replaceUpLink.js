@@ -157,20 +157,27 @@ function computeUpdatedUpList(rawUp, oldUpFile, newUpFile, sourceFilePath = "", 
     return { updatedUp, changed, replacedCount };
 }
 
-function findNotesWithUpReference(allFiles, oldUpFile, metadataCache) {
+function findNotesWithUpReference(allFiles, oldUpFile, metadataCache, upFields = ["up", "parent", "parents"]) {
     if (!Array.isArray(allFiles) || !oldUpFile) return [];
+    const keys = (Array.isArray(upFields) && upFields.length > 0) ? upFields : ["up", "parent", "parents"];
     const matches = [];
 
     for (const file of allFiles) {
         if (file.path === oldUpFile.path) continue;
         const cache = metadataCache ? metadataCache.getFileCache(file) : null;
-        const rawUp = cache?.frontmatter?.up;
-        if (rawUp === undefined || rawUp === null) continue;
+        const fm = cache?.frontmatter;
+        if (!fm) continue;
 
-        const entries = parseUpEntries(rawUp);
-        const hasMatch = entries.some(entry =>
-            doesEntryMatchFile(entry, oldUpFile, file.path, metadataCache)
-        );
+        let hasMatch = false;
+        for (const k of keys) {
+            const rawUp = fm[k];
+            if (rawUp === undefined || rawUp === null) continue;
+            const entries = parseUpEntries(rawUp);
+            if (entries.some(entry => doesEntryMatchFile(entry, oldUpFile, file.path, metadataCache))) {
+                hasMatch = true;
+                break;
+            }
+        }
         if (hasMatch) {
             matches.push(file);
         }
@@ -489,8 +496,11 @@ function replaceUpLink(tp, options = {}) {
             return { modifiedFilesCount: 0, selectedCount: 0, updatedFiles: [] };
         }
 
-        // 2. Find all notes referencing oldUpFile in their "up" field
-        const matchingFiles = findNotesWithUpReference(allFiles, oldUpFile, metadataCache);
+        // 2. Find all notes referencing oldUpFile in any configured parent field
+        const upFields = (Array.isArray(options.upFields) && options.upFields.length > 0)
+            ? options.upFields
+            : ["up", "parent", "parents"];
+        const matchingFiles = findNotesWithUpReference(allFiles, oldUpFile, metadataCache, upFields);
         if (matchingFiles.length === 0) {
             showNotice(
                 `Keine Notizen gefunden, die "${oldUpFile.basename}" als 'up' eingetragen haben.`,
@@ -610,19 +620,21 @@ function replaceUpLink(tp, options = {}) {
 
             try {
                 await fileManager.processFrontMatter(file, (frontmatter) => {
-                    if (frontmatter["up"] === undefined || frontmatter["up"] === null) return;
+                    for (const key of upFields) {
+                        if (frontmatter[key] === undefined || frontmatter[key] === null) continue;
 
-                    const { updatedUp, changed } = computeUpdatedUpList(
-                        frontmatter["up"],
-                        oldUpFile,
-                        newUpFile,
-                        file.path,
-                        metadataCache
-                    );
+                        const { updatedUp, changed } = computeUpdatedUpList(
+                            frontmatter[key],
+                            oldUpFile,
+                            newUpFile,
+                            file.path,
+                            metadataCache
+                        );
 
-                    if (changed) {
-                        frontmatter["up"] = updatedUp;
-                        fileChanged = true;
+                        if (changed) {
+                            frontmatter[key] = updatedUp;
+                            fileChanged = true;
+                        }
                     }
                 });
             } catch (err) {

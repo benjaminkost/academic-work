@@ -525,9 +525,20 @@ function buildQuestionVaultIndex(app, options = {}) {
         const tagsLower = tags.map(t => t.toLowerCase());
         for (const t of tags) tagCounts.set(t, (tagCounts.get(t) || 0) + 1);
 
-        // `up` targets
-        const upRaw = extractUpTargets(fm.up);
-        const upDisplay = flattenMetadataValues(fm.up);
+        // `up` targets (supports configurable upFields)
+        const upKeys = (Array.isArray(options.upFields) && options.upFields.length > 0)
+            ? options.upFields
+            : ["up", "parent", "parents"];
+        const upRawSet = new Set();
+        const upDisplaySet = new Set();
+        for (const k of upKeys) {
+            const val = fm[k];
+            if (val === undefined || val === null) continue;
+            for (const u of extractUpTargets(val)) upRawSet.add(u);
+            for (const u of flattenMetadataValues(val)) upDisplaySet.add(u);
+        }
+        const upRaw = Array.from(upRawSet);
+        const upDisplay = Array.from(upDisplaySet);
         const upLower = Array.from(new Set([...upRaw, ...upDisplay].map(u => u.toLowerCase())));
         for (const u of upRaw) {
             const label = stripTimestampPrefix(u) || u;

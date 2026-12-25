@@ -137,8 +137,10 @@ function addTagToFrontmatter(content, tag = "addedByCode") {
  * @param {string[]} upList - Array of parent topic links/names (e.g. ["ParentTopic|Alias"]).
  * @returns {string} Updated content with up entries added.
  */
-function addUpToFrontmatter(content, upList) {
+function addUpToFrontmatter(content, upList, upFieldName = "up") {
     if (!content || !upList || upList.length === 0) return content;
+    const fieldKey = String(upFieldName || "up").trim() || "up";
+    const escapedKey = fieldKey.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
     const fmMatch = content.match(/^---\r?\n([\s\S]*?)\r?\n---/);
     if (!fmMatch) {
@@ -147,7 +149,7 @@ function addUpToFrontmatter(content, upList) {
             if (t.startsWith("[[") && t.endsWith("]]")) t = t.slice(2, -2).trim();
             return `  - "[[${t}]]"`;
         }).join("\n");
-        return `---\nup:\n${items}\n---\n${content}`;
+        return `---\n${fieldKey}:\n${items}\n---\n${content}`;
     }
 
     let frontmatter = fmMatch[1];
@@ -176,8 +178,8 @@ function addUpToFrontmatter(content, upList) {
 
     const newItemsStr = tagsToAdd.map(t => `  - "[[${t}]]"`).join("\n") + "\n";
 
-    // 1. Multiline list with existing items: up:\n  - ...
-    const upMultilineRegex = /^up:[ \t]*\r?\n((?:[ \t]+-.*(?:\r?\n|$))+)/m;
+    // 1. Multiline list with existing items: <key>:\n  - ...
+    const upMultilineRegex = new RegExp(`^${escapedKey}:[ \\t]*\\r?\\n((?:[ \\t]+-.*(?:\\r?\\n|$))+)`, "m");
     if (upMultilineRegex.test(frontmatter)) {
         const updatedFm = frontmatter.replace(upMultilineRegex, (match, existing) => {
             const existingLines = (existing || "")
@@ -185,50 +187,52 @@ function addUpToFrontmatter(content, upList) {
                 .filter(line => line.trim().length > 0 && !line.includes("<%"))
                 .map(line => line + "\n")
                 .join("");
-            return `up:\n${existingLines}${newItemsStr}`;
+            return `${fieldKey}:\n${existingLines}${newItemsStr}`;
         });
         return content.replace(/^---\r?\n[\s\S]*?\r?\n---/, `---\n${updatedFm}\n---`);
     }
 
-    // 2. Inline list: up: [ ... ]
-    const upInlineRegex = /^up:[ \t]*\[(.*?)\][ \t]*$/m;
+    // 2. Inline list: <key>: [ ... ]
+    const upInlineRegex = new RegExp(`^${escapedKey}:[ \\t]*\\[(.*?)\\][ \\t]*$`, "m");
     if (upInlineRegex.test(frontmatter)) {
         const updatedFm = frontmatter.replace(upInlineRegex, (match, inner) => {
             const trimmed = inner.trim();
             const formattedNew = tagsToAdd.map(t => `"[[${t}]]"`).join(", ");
-            return trimmed.length > 0 ? `up: [${trimmed}, ${formattedNew}]` : `up: [${formattedNew}]`;
+            return trimmed.length > 0 ? `${fieldKey}: [${trimmed}, ${formattedNew}]` : `${fieldKey}: [${formattedNew}]`;
         });
         return content.replace(/^---\r?\n[\s\S]*?\r?\n---/, `---\n${updatedFm}\n---`);
     }
 
-    // 3. Single value on same line: up: "[[...]]" or up: [[...]]
-    const upSingleRegex = /^up:[ \t]+([^\r\n\[]+)$/m;
+    // 3. Single value on same line: <key>: "[[...]]" or <key>: [[...]]
+    const upSingleRegex = new RegExp(`^${escapedKey}:[ \\t]+([^\\r\\n\\[]+)$`, "m");
     if (upSingleRegex.test(frontmatter)) {
         const updatedFm = frontmatter.replace(upSingleRegex, (match, val) => {
             const trimmedVal = val.trim();
             if (trimmedVal.includes("<%")) {
-                return `up:\n${newItemsStr.trimEnd()}`;
+                return `${fieldKey}:\n${newItemsStr.trimEnd()}`;
             }
             const formattedVal = trimmedVal.startsWith("-") ? trimmedVal : `  - ${trimmedVal}`;
-            return `up:\n${formattedVal}\n${newItemsStr.trimEnd()}`;
+            return `${fieldKey}:\n${formattedVal}\n${newItemsStr.trimEnd()}`;
         });
         return content.replace(/^---\r?\n[\s\S]*?\r?\n---/, `---\n${updatedFm}\n---`);
     }
 
-    // 4. Empty up key: up: on its own line
-    const upEmptyRegex = /^up:[ \t]*$/m;
+    // 4. Empty key: <key>: on its own line
+    const upEmptyRegex = new RegExp(`^${escapedKey}:[ \\t]*$`, "m");
     if (upEmptyRegex.test(frontmatter)) {
-        const updatedFm = frontmatter.replace(upEmptyRegex, `up:\n${newItemsStr.trimEnd()}`);
+        const updatedFm = frontmatter.replace(upEmptyRegex, `${fieldKey}:\n${newItemsStr.trimEnd()}`);
         return content.replace(/^---\r?\n[\s\S]*?\r?\n---/, `---\n${updatedFm}\n---`);
     }
 
-    // 5. up key does not exist at all -> insert before closing ---
-    return content.replace(/\r?\n---/, `\nup:\n${newItemsStr.trimEnd()}\n---`);
+    // 5. key does not exist at all -> insert before closing ---
+    return content.replace(/\r?\n---/, `\n${fieldKey}:\n${newItemsStr.trimEnd()}\n---`);
 }
 
-function createUpperPartOfTemplate(genericTemplateStart, mytagsList, aliases = null, addCodeTag = false) {
+function createUpperPartOfTemplate(genericTemplateStart, mytagsList, aliases = null, addCodeTag = false, options = {}) {
     let finalTemplate = String(genericTemplateStart || "").replace(/\r\n?/g, "\n");
     const timestamp = (typeof window !== "undefined" && window.moment) ? window.moment().format("DD.MM.YYYY HH:mm") : templateEngine.formatDateWithPattern("DD.MM.YYYY HH:mm");
+    const upFieldName = (Array.isArray(options?.upFields) && options.upFields[0]) || options?.upPropertyName || "up";
+    const labelField = typeof options?.labelField === "string" ? options.labelField.trim() : "aliases";
 
     // 1. Replace any remaining Templater date placeholders, then populate "created date" only if empty/unresolved
     finalTemplate = finalTemplate.replace(/<%[\s_-]*tp\.date\.now\(\s*["']DD\.MM\.YYYY HH:mm["']\s*\)[\s_-]*%>/gi, timestamp);
@@ -238,11 +242,11 @@ function createUpperPartOfTemplate(genericTemplateStart, mytagsList, aliases = n
     finalTemplate = templateEngine.sanitizeUnresolvedFrontmatterTemplater(finalTemplate);
 
     // 3. up section (instead of mytags)
-    finalTemplate = addUpToFrontmatter(finalTemplate, mytagsList);
+    finalTemplate = addUpToFrontmatter(finalTemplate, mytagsList, upFieldName);
 
     // 4. Aliases section (smart-merge without duplicates, supports quoted & unquoted aliases)
-    if (aliases && aliases.length > 0) {
-        finalTemplate = templateEngine.mergeAliasesIntoFrontmatter(finalTemplate, aliases);
+    if (aliases && aliases.length > 0 && labelField) {
+        finalTemplate = templateEngine.mergeAliasesIntoFrontmatter(finalTemplate, aliases, labelField);
     }
 
     // 5. Tags section: optionally ensure addedByCode tag is present
@@ -1848,6 +1852,12 @@ async function ensureFolderPathExists(app, folderPath) {
 function createAtomicNotes(tp, options = {}) {
     const promise = (async () => {
         const app = tp.app || window.app;
+        const fmUpKey = (Array.isArray(options.upFields) && options.upFields[0]) || options.upPropertyName || "up";
+        const fmCreateOpts = {
+            upPropertyName: fmUpKey,
+            upFields: options.upFields,
+            labelField: options.labelField
+        };
 
         // 1. Determine the source file (ignore non-Markdown files such as focused PDFs)
         let sourceFile = null;
@@ -2265,7 +2275,7 @@ function createAtomicNotes(tp, options = {}) {
                     currentNote = existingNoteEntry;
                     currentNote.headingTitle = (currentNote.headingTitle ? currentNote.headingTitle + "\n" : "") + block.title;
                     if (upList.length > 0) {
-                        currentNote.startText = addUpToFrontmatter(currentNote.startText, upList);
+                        currentNote.startText = addUpToFrontmatter(currentNote.startText, upList, fmUpKey);
                     }
                 } else {
                     let noteStartText = "";
@@ -2321,18 +2331,18 @@ function createAtomicNotes(tp, options = {}) {
                         const existingContent = (await app.vault.read(existingFile)).replace(/\r\n?/g, "\n");
                         const fmMatch = existingContent.match(/^---\n[\s\S]*?\n---[ \t]*(\n|$)/);
                         if (fmMatch) {
-                            noteStartText = addUpToFrontmatter(fmMatch[0], upList);
+                            noteStartText = addUpToFrontmatter(fmMatch[0], upList, fmUpKey);
                             preExistingBody = existingContent.slice(fmMatch[0].length).trim();
                         } else {
                             const renderedParts = await renderPerNoteTemplate();
                             renderedTemplateEnd = renderedParts.templateEnd;
-                            noteStartText = createUpperPartOfTemplate(renderedParts.templateStart, upList, [safeTitle], addCodeTag);
+                            noteStartText = createUpperPartOfTemplate(renderedParts.templateStart, upList, [safeTitle], addCodeTag, fmCreateOpts);
                             preExistingBody = existingContent.trim();
                         }
                     } else {
                         const renderedParts = await renderPerNoteTemplate();
                         renderedTemplateEnd = renderedParts.templateEnd;
-                        noteStartText = createUpperPartOfTemplate(renderedParts.templateStart, upList, [safeTitle], addCodeTag);
+                        noteStartText = createUpperPartOfTemplate(renderedParts.templateStart, upList, [safeTitle], addCodeTag, fmCreateOpts);
                     }
 
                     const filePath = existingFile

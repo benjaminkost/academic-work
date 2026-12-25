@@ -319,14 +319,16 @@ async function createNumberedNotesWithTemplate(tp, options = {}) {
             finalContent = templateEngine.fillCreatedDateIfEmpty(finalContent, currentDate);
         }
 
-        // Link parent topic in up:
+        // Link parent topic in up (configurable primary key):
         if (upTopic) {
+            const primaryUpKey = (Array.isArray(options.upFields) && options.upFields[0]) || options.upPropertyName || "up";
+            const escapedUpKey = primaryUpKey.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
             const upBasename = upTopic.basename || upTopic.name || String(upTopic);
             const aliasOfNote = upBasename.split(" - ").at(-1) ? "|" + upBasename.split(" - ").at(-1) : "";
             const noteNameWithAlias = upBasename + aliasOfNote;
             const upLine = `  - "[[${noteNameWithAlias}]]"`;
 
-            const regexForUpSection = /^up:[ \t]*(?:\r?\n((?:[ \t]+-.*(?:\r?\n|$))*))?/m;
+            const regexForUpSection = new RegExp(`^${escapedUpKey}:[ \\t]*(?:\\r?\\n((?:[ \\t]+-.*(?:\\r?\\n|$))*))?`, "m");
             if (regexForUpSection.test(finalContent)) {
                 finalContent = finalContent.replace(regexForUpSection, (match, existing) => {
                     const existingLines = (existing || "")
@@ -334,10 +336,10 @@ async function createNumberedNotesWithTemplate(tp, options = {}) {
                         .filter(line => line.trim().length > 0 && !line.includes("<%"))
                         .map(line => line + "\n")
                         .join("");
-                    return `up:\n${existingLines}${upLine}\n`;
+                    return `${primaryUpKey}:\n${existingLines}${upLine}\n`;
                 });
             } else if (/^---\r?\n[\s\S]*?\r?\n---/.test(finalContent)) {
-                finalContent = finalContent.replace(/\r?\n---/, `\nup:\n${upLine}\n---`);
+                finalContent = finalContent.replace(/\r?\n---/, `\n${primaryUpKey}:\n${upLine}\n---`);
             }
         }
 

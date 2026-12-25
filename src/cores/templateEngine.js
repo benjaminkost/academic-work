@@ -413,10 +413,14 @@ function normalizeAliasForCompare(rawVal) {
  *
  * @param {string} content
  * @param {string[]} aliases
+ * @param {string} [labelField="aliases"]
  * @returns {string}
  */
-function mergeAliasesIntoFrontmatter(content, aliases) {
+function mergeAliasesIntoFrontmatter(content, aliases, labelField = "aliases") {
     if (!Array.isArray(aliases) || aliases.length === 0) return content;
+    const keyName = String(labelField || "aliases").trim();
+    if (!keyName) return content;
+    const escapedKey = keyName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
     const cleanAliases = aliases
         .map(a => String(a || "").trim())
@@ -431,8 +435,8 @@ function mergeAliasesIntoFrontmatter(content, aliases) {
     const closing = fmMatch[2];
     const rest = normalized.slice(fmMatch[0].length);
 
-    // Match `aliases:` line (with optional inline value or subsequent `- ...` list lines)
-    const aliasesBlockRegex = /^aliases:[ \t]*([^\n]*)(?:\n((?:[ \t]+-[^\n]*(?:\n|$))*))?/m;
+    // Match `<keyName>:` line (with optional inline value or subsequent `- ...` list lines)
+    const aliasesBlockRegex = new RegExp(`^${escapedKey}:[ \\t]*([^\\n]*)(?:\\n((?:[ \\t]+-[^\\n]*(?:\\n|$))*))?`, "m");
     const match = fmBody.match(aliasesBlockRegex);
 
     if (match) {
@@ -490,13 +494,13 @@ function mergeAliasesIntoFrontmatter(content, aliases) {
 
         const hadTrailingNewline = match[0].endsWith("\n");
         const replacement = keptLines.length > 0
-            ? `aliases:\n${keptLines.join("\n")}${hadTrailingNewline ? "\n" : ""}`
-            : `aliases:${hadTrailingNewline ? "\n" : ""}`;
+            ? `${keyName}:\n${keptLines.join("\n")}${hadTrailingNewline ? "\n" : ""}`
+            : `${keyName}:${hadTrailingNewline ? "\n" : ""}`;
 
         fmBody = fmBody.replace(aliasesBlockRegex, replacement);
     } else {
         const newLines = cleanAliases.map(a => `  - ${formatYamlAliasValue(a)}`).join("\n");
-        fmBody = `${fmBody}\naliases:\n${newLines}`;
+        fmBody = `${fmBody}\n${keyName}:\n${newLines}`;
     }
 
     return `---\n${fmBody}\n---${closing}${rest}`;

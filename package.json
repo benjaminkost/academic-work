@@ -1,6 +1,6 @@
 {
   "name": "academic-work",
-  "version": "2.0.2",
+  "version": "2.1.0",
   "description": "Offline academic workflows for Obsidian: universal callout finder & sidebar, atomic note splitter, batch & blank note creators, difficult exercises finder, metadata folder organizer, topic book compiler, up-link refactoring, and source footnotes.",
   "main": "main.js",
   "scripts": {

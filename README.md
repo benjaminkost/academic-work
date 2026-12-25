@@ -34,15 +34,17 @@
 
 **Academic Work** works best when your vault is organized in a **hierarchical structure using typed YAML frontmatter fields** — compatible with [Structured Graph](https://github.com/benjaminkost/structured-graph), [Contextual Search](https://github.com/benjaminkost/contextual-search), and [Breadcrumbs](https://github.com/SkepticMystic/breadcrumbs).
 
-| Property | Frontmatter Key(s) | Purpose in Academic Work |
+All frontmatter field names are **configurable in Settings → Academic Work → Frontmatter-Felder** (matching the schema in [Structured Graph](https://github.com/benjaminkost/structured-graph)).
+
+| Property | Default Frontmatter Key(s) | Purpose in Academic Work |
 | :--- | :--- | :--- |
-| **Parent Topic** | `up` | Links a note to its parent topic(s). Used by Atomic Note Splitting, Overarching Topic Notes, Batch Creation, Callout Finder (recursive subtopics), Topic Book hierarchy, and `up`-Link Refactoring. |
+| **Parent Topic** | `up`, `parent`, `parents` | Links a note to its parent topic(s). First key is used when writing new notes. Used by Atomic Note Splitting, Overarching Topic Notes, Batch Creation, Callout Finder (recursive subtopics), Topic Book hierarchy, and `up`-Link Refactoring. |
+| **Child** | `down`, `child`, `childs` | Child note links used by Topic Book hierarchy traversal. |
+| **Sibling** | `sibling`, `siblings` | Sibling note keys (kept aligned with Structured Graph & Contextual Search). |
 | **Prerequisites** | `requires` | Lists prerequisite notes. Automatically compiled into the prerequisites chapter and table of contents when generating a Topic Book. |
 | **Display Title** | `aliases` | Clean display name(s) (e.g. without `YYYYMMDDHHmm - ` timestamp prefix). Automatically maintained when splitting atomic notes. |
 | **Tags** | `tags` | Categorizes notes (supports nested tags like `physics/em` and configurable exercise tags like `aufgaben`). Used by Callout Finder, Difficult Exercises Finder, and Move/Copy by Metadata. |
 | **Creation Date** | `created date`, `created`, `date` | Used by Callout Finder for date-range filtering (`heute`, `>=7d`, `>=30d`, custom ranges). |
-
-> Additional hierarchy properties such as `down` / `child`, `siblings`, and `required_by` work seamlessly alongside this schema when used with [Structured Graph](https://github.com/benjaminkost/structured-graph) or [Contextual Search](https://github.com/benjaminkost/contextual-search).
 
 ### Example Frontmatter
 
