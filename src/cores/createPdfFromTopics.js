@@ -3,9 +3,9 @@
  *
  * Compiles a book-like Markdown overview note from selected topic notes
  * (traversing downward via `up` / `down` metadata up to a configurable max depth):
- *  - Dedicated "Grundlagen & Voraussetzungen" chapter before the main part for direct `requires` (depth 1)
+ *  - Dedicated "Foundations & Prerequisites" chapter before the main part for direct `requires` (depth 1)
  *  - Zero redundant sections (each Atomic Note is rendered once; subsequent occurrences become cross-references)
- *  - Deduplicated "Quellen" & renumbered footnotes collected exclusively at the very end of the book
+ *  - Deduplicated "Sources" & renumbered footnotes collected exclusively at the very end of the book
  *  - Creates a clean Obsidian Markdown note (no automatic PDF export)
  */
 
@@ -487,7 +487,7 @@ function renumberFootnotesAcrossDocument(text) {
 function hasStructuredInputSections(content) {
     if (!content) return false;
     const hasSummary = /^\s*#+\s+(?:Zusammenfassung|Summary)\b/im.test(content);
-    const hasOutline = /^\s*#+\s+(?:Gliederung|Inhaltsverzeichnis|Oberthemen|Themen)\b/im.test(content);
+    const hasOutline = /^\s*#+\s+(?:Gliederung|Inhaltsverzeichnis|Oberthemen|Themen|Outline|Table of Contents)\b/im.test(content);
     return hasSummary && hasOutline;
 }
 
@@ -516,7 +516,7 @@ function parseStructuredInputNote(content, app) {
             continue;
         }
 
-        const mOutline = line.match(/^\s*(#{1,6})\s+(?:Gliederung|Inhaltsverzeichnis|Oberthemen|Themen)\b/i);
+        const mOutline = line.match(/^\s*(#{1,6})\s+(?:Gliederung|Inhaltsverzeichnis|Oberthemen|Themen|Outline|Table of Contents)\b/i);
         if (mOutline && outlineHeadingIdx === -1) {
             outlineHeadingIdx = i;
             outlineHeadingLevel = mOutline[1].length;
@@ -544,7 +544,7 @@ function parseStructuredInputNote(content, app) {
                 if (mHead) {
                     const level = mHead[1].length;
                     const title = mHead[2].trim();
-                    if (/^(?:Gliederung|Inhaltsverzeichnis|Oberthemen|Themen)\b/i.test(title)) {
+                    if (/^(?:Gliederung|Inhaltsverzeichnis|Oberthemen|Themen|Outline|Table of Contents)\b/i.test(title)) {
                         break;
                     }
                     if (level <= summaryHeadingLevel) {
@@ -920,7 +920,7 @@ async function buildTopicTree(oberthemenFiles, app, outlineItems = [], options =
         }
 
         if (externalRequiresFiles.length > 0) {
-            const reqSectionTitle = options.requiresTitle || "Grundlagen & Voraussetzungen";
+            const reqSectionTitle = options.requiresTitle || "Foundations & Prerequisites";
             const reqChildren = externalRequiresFiles.map((reqFile, idx) => {
                 const reqData = fileDataMap.get(reqFile.path);
                 const reqClean = cleanTitle(reqFile.basename);
@@ -982,7 +982,7 @@ function generateClickableGliederung(tree, options = {}) {
         if (node.isCrossReference && node.refTarget) {
             const targetLabel = `${node.refTarget.numbering} ${node.refTarget.title}`;
             const targetLink = formatInternalHeadingLink(targetLabel);
-            lines.push(`${indent}- ${node.numbering} ${node.title} *(→ siehe ${targetLink})*`);
+            lines.push(`${indent}- ${node.numbering} ${node.title} *(→ see ${targetLink})*`);
             return;
         }
 
@@ -1009,7 +1009,7 @@ function generateClickableGliederung(tree, options = {}) {
     }
 
     if (options.includeSourcesEntry) {
-        const srcTitle = options.sourcesTitle || "Quellen";
+        const srcTitle = options.sourcesTitle || "Sources";
         lines.push(`- ${formatInternalHeadingLink(srcTitle)}`);
     }
 
@@ -1017,16 +1017,16 @@ function generateClickableGliederung(tree, options = {}) {
 }
 
 function compileDocument({ summary, tree, options = {} }) {
-    const summaryTitle = options.summaryTitle || "Zusammenfassung";
-    const tocTitle = options.tocTitle || "Gliederung";
-    const sourcesTitle = options.sourcesTitle || "Quellen";
+    const summaryTitle = options.summaryTitle || "Summary";
+    const tocTitle = options.tocTitle || "Table of Contents";
+    const sourcesTitle = options.sourcesTitle || "Sources";
     const sourcesHeadings = parseSourcesHeadings(options.sourcesHeadings);
     const excludedHeadings = parseHeadingList(options.excludedHeadings, []);
     const nonVirtualRoots = tree.filter(r => !r.isVirtualSection);
     const titleRoots = nonVirtualRoots.length > 0 ? nonVirtualRoots : tree;
-    const docTitle = options.docTitle || (titleRoots.length > 0 ? titleRoots.map(r => r.title).join(" & ") : "Themenübersicht");
+    const docTitle = options.docTitle || (titleRoots.length > 0 ? titleRoots.map(r => r.title).join(" & ") : "Topic Overview");
 
-    // Index all primary nodes in the book so `Voraussetzungen:` callouts can link directly to their chapter anchor
+    // Index all primary nodes in the book so `Prerequisites:` callouts can link directly to their chapter anchor
     const primaryNodeLookup = new Map();
     function indexPrimaryNodes(nodes) {
         for (const n of (nodes || [])) {
@@ -1069,7 +1069,7 @@ function compileDocument({ summary, tree, options = {} }) {
 
         if (node.isCrossReference && node.refTarget) {
             const targetLabel = `${node.refTarget.numbering} ${node.refTarget.title}`;
-            chapterParts.push(`→ *Siehe Abschnitt ${formatInternalHeadingLink(targetLabel)}.*\n\n`);
+            chapterParts.push(`→ *See section ${formatInternalHeadingLink(targetLabel)}.*\n\n`);
             return;
         }
 
@@ -1084,7 +1084,7 @@ function compileDocument({ summary, tree, options = {} }) {
                 }
                 return r.startsWith("[[") ? r : `[[${r}]]`;
             }).join(", ");
-            chapterParts.push(`> [!note] Voraussetzungen: ${reqFormatted}\n`);
+            chapterParts.push(`> [!note] Prerequisites: ${reqFormatted}\n`);
         }
 
         if (!node.isVirtualSection) {
@@ -1132,7 +1132,7 @@ function compileDocument({ summary, tree, options = {} }) {
     parts.push("---");
     parts.push(`title: "${docTitle.replace(/"/g, '\\"')}"`);
     parts.push(`date: "${new Date().toISOString().slice(0, 10)}"`);
-    parts.push("tags:\n  - themenbuch");
+    parts.push("tags:\n  - topic-book");
     parts.push("---\n");
 
     parts.push(`# ${docTitle}\n`);
@@ -1213,20 +1213,20 @@ function createPdfFromTopics(tp, options = {}) {
                     let useActive = true;
                     if (!options.skipPrompt && tp.system) {
                         const confirmChoices = [
-                            `Aktive Notiz '${activeFile.basename}' als Eingabe verwenden [Standard]`,
-                            "Andere Notizen manuell auswählen...",
-                            "Vorgang abbrechen"
+                            `Use active note '${activeFile.basename}' as input [Default]`,
+                            "Select other notes manually...",
+                            "Cancel"
                         ];
                         const confirmValues = ["USE_ACTIVE", "MANUAL", "CANCEL"];
                         const chosen = await tp.system.suggester(
                             confirmChoices,
                             confirmValues,
                             false,
-                            `Eingabe-Struktur (# Zusammenfassung & # Gliederung) in '${activeFile.basename}' erkannt:`
+                            `Structured input (# Summary & # Outline) detected in '${activeFile.basename}':`
                         );
 
                         if (chosen === "CANCEL" || chosen === undefined || chosen === null) {
-                            notify("Abgebrochen: Vorgang abgebrochen.");
+                            notify("Cancelled.");
                             return "";
                         }
                         useActive = (chosen === "USE_ACTIVE");
@@ -1254,12 +1254,12 @@ function createPdfFromTopics(tp, options = {}) {
 
         if (!summaryText && selectedOberthemen.length === 0 && !options.skipSummaryPrompt && tp.system) {
             const summaryChoices = [
-                "Notiz mit '# Zusammenfassung' & '# Gliederung' laden...",
-                "Zusammenfassung aus bestehender Notiz laden...",
-                "Zusammenfassung manuell eingeben...",
-                activeFile ? `Aktive Notiz als Zusammenfassung: ${activeFile.basename}` : null,
-                "Ohne Zusammenfassung fortfahren",
-                "Vorgang abbrechen"
+                "Load note with '# Summary' & '# Outline'...",
+                "Load summary from an existing note...",
+                "Enter summary manually...",
+                activeFile ? `Use active note as summary: ${activeFile.basename}` : null,
+                "Continue without summary",
+                "Cancel"
             ].filter(Boolean);
 
             const summaryValues = [
@@ -1275,11 +1275,11 @@ function createPdfFromTopics(tp, options = {}) {
                 summaryChoices,
                 summaryValues,
                 false,
-                "Wie möchtest du die Eingaben bereitstellen?"
+                "How would you like to provide the inputs?"
             );
 
             if (chosenSummaryMode === "CANCEL" || chosenSummaryMode === undefined || chosenSummaryMode === null) {
-                notify("Abgebrochen: Vorgang abgebrochen.");
+                notify("Cancelled.");
                 return "";
             }
 
@@ -1289,10 +1289,10 @@ function createPdfFromTopics(tp, options = {}) {
                     noteChoices,
                     allNotes,
                     false,
-                    "Wähle die Notiz aus, die '# Zusammenfassung' und '# Gliederung' enthält:"
+                    "Select the note containing '# Summary' and '# Outline':"
                 );
                 if (!chosenNote) {
-                    notify("Abgebrochen: Keine Notiz gewählt.");
+                    notify("Cancelled: No note selected.");
                     return "";
                 }
                 const content = await app.vault.read(chosenNote);
@@ -1303,7 +1303,7 @@ function createPdfFromTopics(tp, options = {}) {
                     outlineItems = parsed.outlineItems;
                     inputNoteFile = chosenNote;
                 } else {
-                    notify("Keine Abschnitte '# Zusammenfassung' oder '# Gliederung' in dieser Notiz gefunden.");
+                    notify("No '# Summary' or '# Outline' sections found in this note.");
                 }
             } else if (chosenSummaryMode === "NOTE") {
                 const noteChoices = allNotes.map(n => n.basename);
@@ -1311,18 +1311,18 @@ function createPdfFromTopics(tp, options = {}) {
                     noteChoices,
                     allNotes,
                     false,
-                    "Wähle die Notiz aus, die als Zusammenfassung dienen soll:"
+                    "Select the note to use as the summary:"
                 );
                 if (!chosenNote) {
-                    notify("Abgebrochen: Keine Zusammenfassungs-Notiz gewählt.");
+                    notify("Cancelled: No summary note selected.");
                     return "";
                 }
                 const rawContent = await app.vault.read(chosenNote);
                 summaryText = deleteMetadataInString(rawContent);
             } else if (chosenSummaryMode === "INPUT") {
-                const inputPrompt = await tp.system.prompt("Gib hier die Zusammenfassung ein (oder füge sie ein):", "", false, true);
+                const inputPrompt = await tp.system.prompt("Enter (or paste) the summary here:", "", false, true);
                 if (inputPrompt === undefined || inputPrompt === null) {
-                    notify("Abgebrochen: Keine Eingabe erfolgt.");
+                    notify("Cancelled: No input provided.");
                     return "";
                 }
                 summaryText = inputPrompt;
@@ -1352,16 +1352,16 @@ function createPdfFromTopics(tp, options = {}) {
                 const values = [];
 
                 if (!isFirst) {
-                    choices.push(`Auswahl abschließen (${selectedOberthemen.length} Oberthema/Oberthemen gewählt)`);
+                    choices.push(`Finish selection (${selectedOberthemen.length} topic${selectedOberthemen.length === 1 ? "" : "s"} selected)`);
                     values.push("__DONE__");
                 }
 
                 if (activeFile && !selectedOberthemen.some(f => f.path === activeFile.path)) {
-                    choices.push(`Aktive Notiz hinzufügen: ${activeFile.basename}`);
+                    choices.push(`Add active note: ${activeFile.basename}`);
                     values.push(activeFile);
                 }
 
-                choices.push("Vorgang abbrechen");
+                choices.push("Cancel");
                 values.push("__CANCEL__");
 
                 for (const note of allNotes) {
@@ -1372,14 +1372,14 @@ function createPdfFromTopics(tp, options = {}) {
                 }
 
                 const promptMsg = isFirst
-                    ? "Wähle das 1. Oberthema (Oberthemen-Notiz):"
-                    : "Oberthema hinzugefügt. Weiteres Oberthema wählen oder abschließen:";
+                    ? "Select the 1st top-level topic note:"
+                    : "Topic added. Select another topic or finish:";
 
                 const chosen = await tp.system.suggester(choices, values, false, promptMsg);
 
                 if (chosen === "__CANCEL__" || chosen === undefined || chosen === null) {
                     if (isFirst) {
-                        notify("Abgebrochen: Keine Oberthemen-Notiz ausgewählt.");
+                        notify("Cancelled: No topic note selected.");
                         return "";
                     }
                     break;
@@ -1394,7 +1394,7 @@ function createPdfFromTopics(tp, options = {}) {
         }
 
         if (selectedOberthemen.length === 0) {
-            notify("Keine Oberthemen ausgewählt. Vorgang beendet.");
+            notify("No topics selected. Aborted.");
             return "";
         }
 
@@ -1405,30 +1405,30 @@ function createPdfFromTopics(tp, options = {}) {
 
         if (options.maxDepth === undefined && !options.skipPrompt && tp.system) {
             const depthChoices = [
-                "Unbegrenzt (alle Ebenen) [Standard]",
-                "Tiefe 1 (nur gewählte Notizen)",
-                "Tiefe 2 (gewählte Notizen + direkte Unterthemen)",
-                "Tiefe 3",
-                "Tiefe 4",
-                "Tiefe 5",
-                "Eigene Tiefe eingeben...",
-                "Vorgang abbrechen"
+                "Unlimited (all levels) [Default]",
+                "Depth 1 (selected notes only)",
+                "Depth 2 (selected notes + direct subtopics)",
+                "Depth 3",
+                "Depth 4",
+                "Depth 5",
+                "Enter custom depth...",
+                "Cancel"
             ];
             const depthValues = [Infinity, 1, 2, 3, 4, 5, "CUSTOM", "CANCEL"];
             const chosenDepth = await tp.system.suggester(
                 depthChoices,
                 depthValues,
                 false,
-                "Wie tief soll die Hierarchie nach unten traversiert werden?"
+                "How deep should the hierarchy be traversed downward?"
             );
             if (chosenDepth === "CANCEL" || chosenDepth === undefined || chosenDepth === null) {
-                notify("Abgebrochen: Vorgang abgebrochen.");
+                notify("Cancelled.");
                 return "";
             }
             if (chosenDepth === "CUSTOM") {
-                const customInput = await tp.system.prompt("Maximale Tiefe (Zahl >= 1, leer = unbegrenzt):", "");
+                const customInput = await tp.system.prompt("Maximum depth (number >= 1, leave empty for unlimited):", "");
                 if (customInput === null) {
-                    notify("Abgebrochen: Vorgang abgebrochen.");
+                    notify("Cancelled.");
                     return "";
                 }
                 const parsedDepth = parseInt(String(customInput).trim(), 10);
@@ -1438,7 +1438,7 @@ function createPdfFromTopics(tp, options = {}) {
             }
         }
 
-        notify(`Erstelle Themen-Übersichtsnotiz für ${selectedOberthemen.length} Oberthema/Oberthemen...`);
+        notify(`Creating topic book for ${selectedOberthemen.length} topic${selectedOberthemen.length === 1 ? "" : "s"}...`);
 
         // 3. Build deduplicated hierarchy (incl. external direct `requires` chapter) & compile book note
         const topicTree = await buildTopicTree(selectedOberthemen, app, outlineItems, {
@@ -1472,7 +1472,7 @@ function createPdfFromTopics(tp, options = {}) {
             : (tp.date ? tp.date.now("YYYYMMDDHHmm") : "");
 
         const baseTitle = cleanTitle(referenceFile.basename);
-        let outFileName = options.fileName || `Themenbuch - ${baseTitle}`;
+        let outFileName = options.fileName || `Topic Book - ${baseTitle}`;
         if (timestamp && !options.fileName) {
             outFileName += ` (${timestamp})`;
         }
@@ -1488,8 +1488,8 @@ function createPdfFromTopics(tp, options = {}) {
                 createdFile = await app.vault.create(outFilePath, compiledDoc);
             }
         } catch (err) {
-            console.error("Fehler beim Erstellen der Themen-Übersichtsnotiz:", err);
-            notify(`Fehler beim Erstellen der Datei: ${err.message}`);
+            console.error("Failed to create topic book note:", err);
+            notify(`Failed to create file: ${err.message}`);
             return "";
         }
 
@@ -1500,7 +1500,7 @@ function createPdfFromTopics(tp, options = {}) {
                 await leaf.openFile(createdFile);
             }
         }
-        notify(`Themen-Übersichtsnotiz '${outFileName}.md' erstellt.`);
+        notify(`Created topic book '${outFileName}.md'.`);
 
         return {
             createdFile,

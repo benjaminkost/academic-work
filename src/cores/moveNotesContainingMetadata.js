@@ -272,8 +272,8 @@ async function moveNotesContainingMetadata(tp, options = {}) {
 
     if (!filterType && tp.system) {
         const filterChoices = [
-            "Notiz (Notizen, die eine bestimmte Notiz referenzieren)",
-            "Tag (Notizen mit einem bestimmten Tag im Frontmatter)"
+            "Note (notes that reference a specific note)",
+            "Tag (notes with a specific tag in frontmatter)"
         ];
         const filterValues = ["note", "tag"];
 
@@ -281,11 +281,11 @@ async function moveNotesContainingMetadata(tp, options = {}) {
             filterChoices,
             filterValues,
             false,
-            "Wonach möchtest du filtern?"
+            "What would you like to filter by?"
         );
 
         if (!chosenFilter) {
-            showNotice("Abgebrochen: Kein Filter-Typ ausgewählt.");
+            showNotice("Cancelled: No filter type selected.");
             return { movedCount: 0, matchingCount: 0 };
         }
         filterType = chosenFilter;
@@ -320,7 +320,7 @@ async function moveNotesContainingMetadata(tp, options = {}) {
             const allFiles = app.vault.getMarkdownFiles();
 
             if (allFiles.length === 0) {
-                showNotice("Keine Markdown-Dateien im Vault gefunden.");
+                showNotice("No Markdown files found in the vault.");
                 return { movedCount: 0, matchingCount: 0 };
             }
 
@@ -332,7 +332,7 @@ async function moveNotesContainingMetadata(tp, options = {}) {
 
             const displayNames = sortedFiles.map(f => {
                 if (activeFile && f.path === activeFile.path) {
-                    return `${f.basename} (Aktuelle Notiz)`;
+                    return `${f.basename} (Current note)`;
                 }
                 return f.basename;
             });
@@ -341,12 +341,12 @@ async function moveNotesContainingMetadata(tp, options = {}) {
                 displayNames,
                 sortedFiles,
                 false,
-                "Wähle die Notiz aus, deren referenzierende Notizen verschoben werden sollen:"
+                "Select the note whose referencing notes should be moved:"
             );
         }
 
         if (!targetFile) {
-            showNotice("Abgebrochen: Keine Notiz ausgewählt.");
+            showNotice("Cancelled: No note selected.");
             return { movedCount: 0, matchingCount: 0 };
         }
 
@@ -367,8 +367,8 @@ async function moveNotesContainingMetadata(tp, options = {}) {
             );
 
             const displayLabels = [
-                "Anderen Tag manuell eingeben...",
-                ...distinctTags.map(t => `#${t} (${tagCounts[t]} Notiz${tagCounts[t] === 1 ? "" : "en"})`)
+                "Enter another tag manually...",
+                ...distinctTags.map(t => `#${t} (${tagCounts[t]} note${tagCounts[t] === 1 ? "" : "s"})`)
             ];
             const displayValues = [
                 "__CUSTOM__",
@@ -379,18 +379,18 @@ async function moveNotesContainingMetadata(tp, options = {}) {
                 displayLabels,
                 displayValues,
                 false,
-                "Wähle einen Tag aus (aus Frontmatter-Metadaten):"
+                "Select a tag (from frontmatter metadata):"
             );
 
             if (chosen === undefined || chosen === null) {
-                showNotice("Abgebrochen: Kein Tag ausgewählt.");
+                showNotice("Cancelled: No tag selected.");
                 return { movedCount: 0, matchingCount: 0 };
             }
 
             if (chosen === "__CUSTOM__") {
-                const entered = await tp.system.prompt("Welchen Tag möchtest du filtern? (ohne '#'):");
+                const entered = await tp.system.prompt("Which tag would you like to filter by? (without '#'):");
                 if (!entered || !entered.trim()) {
-                    showNotice("Abgebrochen: Kein Tag eingegeben.");
+                    showNotice("Cancelled: No tag entered.");
                     return { movedCount: 0, matchingCount: 0 };
                 }
                 targetTag = normalizeTag(entered);
@@ -400,7 +400,7 @@ async function moveNotesContainingMetadata(tp, options = {}) {
         }
 
         if (!targetTag) {
-            showNotice("Abgebrochen: Kein Tag angegeben.");
+            showNotice("Cancelled: No tag specified.");
             return { movedCount: 0, matchingCount: 0 };
         }
 
@@ -426,7 +426,7 @@ async function moveNotesContainingMetadata(tp, options = {}) {
         );
 
         const folderLabels = [
-            "(Gesamter Vault — Alle Ordner)",
+            "(Entire vault — All folders)",
             ...sortedFolders
         ];
         const folderValues = [
@@ -435,8 +435,8 @@ async function moveNotesContainingMetadata(tp, options = {}) {
         ];
 
         const promptTitle = filterType === "note"
-            ? "Aus welchem Ordner soll nach referenzierenden Notizen gesucht werden?"
-            : `Aus welchem Ordner soll nach Notizen mit Tag #${targetTag} gesucht werden?`;
+            ? "Which folder should be searched for referencing notes?"
+            : `Which folder should be searched for notes with tag #${targetTag}?`;
 
         const chosenFolder = await tp.system.suggester(
             folderLabels,
@@ -446,7 +446,7 @@ async function moveNotesContainingMetadata(tp, options = {}) {
         );
 
         if (chosenFolder === undefined) {
-            showNotice("Abgebrochen: Kein Suchordner ausgewählt.");
+            showNotice("Cancelled: No search folder selected.");
             return { movedCount: 0, matchingCount: 0 };
         }
 
@@ -472,7 +472,7 @@ async function moveNotesContainingMetadata(tp, options = {}) {
                 ? await app.vault.cachedRead(file)
                 : await app.vault.read(file);
         } catch (err) {
-            console.error(`Fehler beim Lesen der Datei '${file.path}':`, err);
+            console.error(`Error reading file '${file.path}':`, err);
         }
 
         const isMatch = filterType === "note"
@@ -486,11 +486,11 @@ async function moveNotesContainingMetadata(tp, options = {}) {
 
     // 5. Handle case where no notes match
     if (matchingFiles.length === 0) {
-        const sourceInfo = sourceFolder ? ` im Ordner "${sourceFolder}"` : "";
+        const sourceInfo = sourceFolder ? ` in folder "${sourceFolder}"` : "";
         if (filterType === "note") {
-            showNotice(`Keine Notizen${sourceInfo} gefunden, die "${targetFile.basename}" in ihren Metadaten enthalten.`);
+            showNotice(`No notes found${sourceInfo} referencing "${targetFile.basename}" in their metadata.`);
         } else {
-            showNotice(`Keine Notizen${sourceInfo} gefunden, die den Tag "#${targetTag}" im Frontmatter enthalten.`);
+            showNotice(`No notes found${sourceInfo} containing tag "#${targetTag}" in their frontmatter.`);
         }
         return { movedCount: 0, matchingCount: 0, targetFolderPath };
     }
@@ -499,8 +499,8 @@ async function moveNotesContainingMetadata(tp, options = {}) {
     try {
         await ensureFolderExists(app, targetFolderPath);
     } catch (err) {
-        console.error(`Fehler beim Erstellen des Ordners '${targetFolderPath}':`, err);
-        showNotice(`Fehler beim Erstellen des Ordners "${targetFolderPath}": ${err.message}`);
+        console.error(`Error creating folder '${targetFolderPath}':`, err);
+        showNotice(`Error creating folder "${targetFolderPath}": ${err.message}`);
         return { movedCount: 0, matchingCount: matchingFiles.length, targetFolderPath };
     }
 
@@ -530,29 +530,29 @@ async function moveNotesContainingMetadata(tp, options = {}) {
             await app.fileManager.renameFile(file, candidatePath);
             movedCount++;
         } catch (err) {
-            console.error(`Fehler beim Verschieben von '${file.path}':`, err);
+            console.error(`Error moving '${file.path}':`, err);
             errorCount++;
         }
     }
 
     // 8. User feedback
-    const sourceInfo = sourceFolder ? ` aus "${sourceFolder}"` : "";
+    const sourceInfo = sourceFolder ? ` from "${sourceFolder}"` : "";
     if (movedCount > 0) {
         let msg = filterType === "note"
-            ? `${movedCount} Notiz(en)${sourceInfo} in den Ordner "${targetFolderPath}" verschoben.`
-            : `${movedCount} Notiz(en)${sourceInfo} mit Tag "#${targetTag}" in den Ordner "${targetFolderPath}" verschoben.`;
+            ? `Moved ${movedCount} note(s)${sourceInfo} to folder "${targetFolderPath}".`
+            : `Moved ${movedCount} note(s)${sourceInfo} with tag "#${targetTag}" to folder "${targetFolderPath}".`;
 
         if (alreadyInFolderCount > 0) {
-            msg += ` (${alreadyInFolderCount} bereits im Ordner)`;
+            msg += ` (${alreadyInFolderCount} already in folder)`;
         }
         if (errorCount > 0) {
-            msg += ` (${errorCount} Fehler)`;
+            msg += ` (${errorCount} error(s))`;
         }
         showNotice(msg);
     } else if (alreadyInFolderCount > 0) {
-        showNotice(`Alle ${alreadyInFolderCount} passenden Notizen befinden sich bereits im Ordner "${targetFolderPath}".`);
+        showNotice(`All ${alreadyInFolderCount} matching notes are already in folder "${targetFolderPath}".`);
     } else if (errorCount > 0) {
-        showNotice("Fehler beim Verschieben der Notizen.");
+        showNotice("Error moving notes.");
     }
 
     return {
@@ -684,8 +684,8 @@ async function copyNotesContainingMetadata(tp, options = {}) {
 
     if (!filterType && tp.system) {
         const filterChoices = [
-            "Notiz (Notizen, die eine bestimmte Notiz referenzieren)",
-            "Tag (Notizen mit einem bestimmten Tag im Frontmatter)"
+            "Note (notes that reference a specific note)",
+            "Tag (notes with a specific tag in frontmatter)"
         ];
         const filterValues = ["note", "tag"];
 
@@ -693,11 +693,11 @@ async function copyNotesContainingMetadata(tp, options = {}) {
             filterChoices,
             filterValues,
             false,
-            "Wonach möchtest du für den Export filtern?"
+            "What would you like to filter by for the export?"
         );
 
         if (!chosenFilter) {
-            showNotice("Abgebrochen: Kein Filter-Typ ausgewählt.");
+            showNotice("Cancelled: No filter type selected.");
             return { copiedCount: 0, attachmentsCopiedCount: 0, matchingCount: 0 };
         }
         filterType = chosenFilter;
@@ -734,7 +734,7 @@ async function copyNotesContainingMetadata(tp, options = {}) {
             const allFiles = app.vault.getMarkdownFiles();
 
             if (allFiles.length === 0) {
-                showNotice("Keine Markdown-Dateien im Vault gefunden.");
+                showNotice("No Markdown files found in the vault.");
                 return { copiedCount: 0, attachmentsCopiedCount: 0, matchingCount: 0 };
             }
 
@@ -746,7 +746,7 @@ async function copyNotesContainingMetadata(tp, options = {}) {
 
             const displayNames = sortedFiles.map(f => {
                 if (activeFile && f.path === activeFile.path) {
-                    return `${f.basename} (Aktuelle Notiz)`;
+                    return `${f.basename} (Current note)`;
                 }
                 return f.basename;
             });
@@ -755,31 +755,31 @@ async function copyNotesContainingMetadata(tp, options = {}) {
                 displayNames,
                 sortedFiles,
                 false,
-                "Wähle die Notiz aus, deren zugehörige Notizen kopiert (exportiert) werden sollen:"
+                "Select the note whose related notes should be copied (exported):"
             );
         }
 
         if (!targetFile) {
-            showNotice("Abgebrochen: Keine Notiz ausgewählt.");
+            showNotice("Cancelled: No note selected.");
             return { copiedCount: 0, attachmentsCopiedCount: 0, matchingCount: 0 };
         }
 
         // 2b. Ask scope (recursive vs. direct matches only) when not pre-configured
         if (options.recursive === undefined && !options.skipPrompt && tp.system) {
             const scopeChoices = [
-                "Rekursiv: Zielnotiz + alle Unterthemen (alle Ebenen) [Standard]",
-                "Nur direkte Treffer (ohne Zielnotiz)",
-                "Vorgang abbrechen"
+                "Recursive: Target note + all subtopics (all levels) [Default]",
+                "Direct matches only (excluding target note)",
+                "Cancel"
             ];
             const scopeValues = ["RECURSIVE", "DIRECT", "CANCEL"];
             const chosenScope = await tp.system.suggester(
                 scopeChoices,
                 scopeValues,
                 false,
-                `Export-Umfang für "${targetFile.basename}" wählen:`
+                `Choose export scope for "${targetFile.basename}":`
             );
             if (!chosenScope || chosenScope === "CANCEL") {
-                showNotice("Abgebrochen: Vorgang abgebrochen.");
+                showNotice("Cancelled: Operation cancelled.");
                 return { copiedCount: 0, attachmentsCopiedCount: 0, matchingCount: 0 };
             }
             recursive = (chosenScope === "RECURSIVE");
@@ -802,8 +802,8 @@ async function copyNotesContainingMetadata(tp, options = {}) {
             );
 
             const displayLabels = [
-                "Anderen Tag manuell eingeben...",
-                ...distinctTags.map(t => `#${t} (${tagCounts[t]} Notiz${tagCounts[t] === 1 ? "" : "en"})`)
+                "Enter another tag manually...",
+                ...distinctTags.map(t => `#${t} (${tagCounts[t]} note${tagCounts[t] === 1 ? "" : "s"})`)
             ];
             const displayValues = [
                 "__CUSTOM__",
@@ -814,18 +814,18 @@ async function copyNotesContainingMetadata(tp, options = {}) {
                 displayLabels,
                 displayValues,
                 false,
-                "Wähle einen Tag für den Export aus (aus Frontmatter-Metadaten):"
+                "Select a tag to export (from frontmatter metadata):"
             );
 
             if (chosen === undefined || chosen === null) {
-                showNotice("Abgebrochen: Kein Tag ausgewählt.");
+                showNotice("Cancelled: No tag selected.");
                 return { copiedCount: 0, attachmentsCopiedCount: 0, matchingCount: 0 };
             }
 
             if (chosen === "__CUSTOM__") {
-                const entered = await tp.system.prompt("Welchen Tag möchtest du exportieren? (ohne '#'):");
+                const entered = await tp.system.prompt("Which tag would you like to export? (without '#'):");
                 if (!entered || !entered.trim()) {
-                    showNotice("Abgebrochen: Kein Tag eingegeben.");
+                    showNotice("Cancelled: No tag entered.");
                     return { copiedCount: 0, attachmentsCopiedCount: 0, matchingCount: 0 };
                 }
                 targetTag = normalizeTag(entered);
@@ -835,7 +835,7 @@ async function copyNotesContainingMetadata(tp, options = {}) {
         }
 
         if (!targetTag) {
-            showNotice("Abgebrochen: Kein Tag angegeben.");
+            showNotice("Cancelled: No tag specified.");
             return { copiedCount: 0, attachmentsCopiedCount: 0, matchingCount: 0 };
         }
 
@@ -861,7 +861,7 @@ async function copyNotesContainingMetadata(tp, options = {}) {
         );
 
         const folderLabels = [
-            "(Gesamter Vault — Alle Ordner)",
+            "(Entire vault — All folders)",
             ...sortedFolders
         ];
         const folderValues = [
@@ -870,8 +870,8 @@ async function copyNotesContainingMetadata(tp, options = {}) {
         ];
 
         const promptTitle = filterType === "note"
-            ? "Aus welchem Ordner soll nach referenzierenden Notizen gesucht werden?"
-            : `Aus welchem Ordner soll nach Notizen mit Tag #${targetTag} gesucht werden?`;
+            ? "Which folder should be searched for referencing notes?"
+            : `Which folder should be searched for notes with tag #${targetTag}?`;
 
         const chosenFolder = await tp.system.suggester(
             folderLabels,
@@ -881,7 +881,7 @@ async function copyNotesContainingMetadata(tp, options = {}) {
         );
 
         if (chosenFolder === undefined) {
-            showNotice("Abgebrochen: Kein Suchordner ausgewählt.");
+            showNotice("Cancelled: No search folder selected.");
             return { copiedCount: 0, attachmentsCopiedCount: 0, matchingCount: 0 };
         }
 
@@ -904,7 +904,7 @@ async function copyNotesContainingMetadata(tp, options = {}) {
                 ? await app.vault.cachedRead(file)
                 : await app.vault.read(file);
         } catch (err) {
-            console.error(`Fehler beim Lesen der Datei '${file.path}':`, err);
+            console.error(`Error reading file '${file.path}':`, err);
         }
         fileCacheAndContent.set(file.path, { file, cache, content });
     }
@@ -968,11 +968,11 @@ async function copyNotesContainingMetadata(tp, options = {}) {
 
     // 5. Handle case where no notes match
     if (matchingFiles.length === 0) {
-        const sourceInfo = sourceFolder ? ` im Ordner "${sourceFolder}"` : "";
+        const sourceInfo = sourceFolder ? ` in folder "${sourceFolder}"` : "";
         if (filterType === "note") {
-            showNotice(`Keine Notizen${sourceInfo} gefunden, die "${targetFile.basename}" in ihren Metadaten enthalten.`);
+            showNotice(`No notes found${sourceInfo} referencing "${targetFile.basename}" in their metadata.`);
         } else {
-            showNotice(`Keine Notizen${sourceInfo} gefunden, die den Tag "#${targetTag}" im Frontmatter enthalten.`);
+            showNotice(`No notes found${sourceInfo} containing tag "#${targetTag}" in their frontmatter.`);
         }
         return { copiedCount: 0, attachmentsCopiedCount: 0, matchingCount: 0, targetFolderPath };
     }
@@ -981,8 +981,8 @@ async function copyNotesContainingMetadata(tp, options = {}) {
     try {
         await ensureFolderExists(app, targetFolderPath);
     } catch (err) {
-        console.error(`Fehler beim Erstellen des Export-Ordners '${targetFolderPath}':`, err);
-        showNotice(`Fehler beim Erstellen des Ordners "${targetFolderPath}": ${err.message}`);
+        console.error(`Error creating export folder '${targetFolderPath}':`, err);
+        showNotice(`Error creating folder "${targetFolderPath}": ${err.message}`);
         return { copiedCount: 0, attachmentsCopiedCount: 0, matchingCount: matchingFiles.length, targetFolderPath };
     }
 
@@ -998,7 +998,7 @@ async function copyNotesContainingMetadata(tp, options = {}) {
             try {
                 content = await app.vault.read(file);
             } catch (err) {
-                console.error(`Fehler beim Lesen von '${file.path}':`, err);
+                console.error(`Error reading '${file.path}':`, err);
                 errorCount++;
                 continue;
             }
@@ -1014,7 +1014,7 @@ async function copyNotesContainingMetadata(tp, options = {}) {
             }
             copiedCount++;
         } catch (err) {
-            console.error(`Fehler beim Kopieren von '${file.path}' nach '${destPath}':`, err);
+            console.error(`Error copying '${file.path}' to '${destPath}':`, err);
             errorCount++;
             continue;
         }
@@ -1044,24 +1044,24 @@ async function copyNotesContainingMetadata(tp, options = {}) {
                     await copyBinaryFileToVaultPath(app, attFile, attDestPath);
                     attachmentsCopiedCount++;
                 } catch (err) {
-                    console.error(`Fehler beim Kopieren des Anhangs '${attFile.path}':`, err);
+                    console.error(`Error copying attachment '${attFile.path}':`, err);
                     errorCount++;
                 }
             }
         } catch (err) {
-            console.error(`Fehler beim Erstellen des Anhang-Ordners '${attachmentsFolderPath}':`, err);
+            console.error(`Error creating attachments folder '${attachmentsFolderPath}':`, err);
             errorCount++;
         }
     }
 
     // 9. User feedback
-    const sourceInfo = sourceFolder ? ` aus "${sourceFolder}"` : "";
-    const attInfo = attachmentsCopiedCount > 0 ? ` und ${attachmentsCopiedCount} Anhang/Anhänge` : "";
+    const sourceInfo = sourceFolder ? ` from "${sourceFolder}"` : "";
+    const attInfo = attachmentsCopiedCount > 0 ? ` and ${attachmentsCopiedCount} attachment${attachmentsCopiedCount === 1 ? "" : "s"}` : "";
     let msg = filterType === "note"
-        ? `${copiedCount} Notiz(en)${attInfo}${sourceInfo} nach "${targetFolderPath}" kopiert.`
-        : `${copiedCount} Notiz(en)${attInfo}${sourceInfo} mit Tag "#${targetTag}" nach "${targetFolderPath}" kopiert.`;
+        ? `Copied ${copiedCount} note(s)${attInfo}${sourceInfo} to "${targetFolderPath}".`
+        : `Copied ${copiedCount} note(s)${attInfo}${sourceInfo} with tag "#${targetTag}" to "${targetFolderPath}".`;
     if (errorCount > 0) {
-        msg += ` (${errorCount} Fehler)`;
+        msg += ` (${errorCount} error(s))`;
     }
     showNotice(msg);
 

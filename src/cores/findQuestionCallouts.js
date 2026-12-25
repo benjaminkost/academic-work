@@ -4,7 +4,7 @@
  * Searches the Obsidian vault for `> [!question]` callouts filtered by:
  *  - `tags` (AND-combined, supports negation like `-tag` / `-#tag`)
  *  - `up` (AND-combined, supports negation and optional recursive subtopic traversal)
- *  - `created` (flexible date & range definitions: `heute`, `7d`, `30d`, `>=YYYY-MM-DD`, `DD.MM.YYYY..DD.MM.YYYY`, etc.)
+ *  - `created` (flexible date & range definitions: `today`, `7d`, `30d`, `>=YYYY-MM-DD`, `DD.MM.YYYY..DD.MM.YYYY`, etc.)
  *  - Answer status (`all` | `open` | `answered`)
  *
  * Supports two output modes:
@@ -101,8 +101,8 @@ function extractUpTargets(raw) {
 }
 
 /**
- * Parses flexible German/ISO/relative date strings into a millisecond timestamp.
- * Supports: `heute`, `gestern`, `7d`, `30d`, `2w`, `3m`, `1y`, `DD.MM.YYYY`, `YYYY-MM-DD`,
+ * Parses flexible English/German/ISO/relative date strings into a millisecond timestamp.
+ * Supports: `today` (`heute`), `yesterday` (`gestern`), `7d`, `30d`, `2w`, `3m`, `1y`, `DD.MM.YYYY`, `YYYY-MM-DD`,
  * `YYYY-MM`, `YYYY`, and Zettelkasten `YYYYMMDDHHmm` prefixes.
  *
  * @param {*} raw
@@ -237,7 +237,7 @@ function formatGermanDateTime(date = new Date()) {
  * Evaluates a `created` date filter specification against a note's `createdMs`.
  * Supports:
  *  - `from` / `to` strings (inclusive range)
- *  - or a compact expression `expr` like `>=7d`, `>=2026-10-01`, `2026-01-01..2026-06-30`, `heute`, `<=30d`
+ *  - or a compact expression `expr` like `>=7d`, `>=2026-10-01`, `2026-01-01..2026-06-30`, `today`, `<=30d` (also accepts German alias `heute`)
  *
  * @param {number} createdMs
  * @param {{ from?: string, to?: string, expr?: string }} dateFilter
@@ -440,7 +440,7 @@ function extractCallouts(content, options = {}) {
 
         // Normalize rawCallout to collapsed `> [!type]-` while preserving exact callout type & meta
         const metaPart = calloutMeta ? `|${calloutMeta}` : "";
-        const fallbackLabel = calloutType === "question" ? "Frage" : calloutType;
+        const fallbackLabel = calloutType === "question" ? "Question" : calloutType;
         const normalizedHeader = title
             ? `> [!${calloutType}${metaPart}]- ${title}`
             : `> [!${calloutType}${metaPart}]- ${fallbackLabel}`;
@@ -449,7 +449,7 @@ function extractCallouts(content, options = {}) {
             : `${normalizedHeader}\n> `;
 
         const defaultDisplayTitle = calloutType === "question"
-            ? "(Ohne Fragetitel)"
+            ? "(Untitled Question)"
             : `(${calloutType})`;
 
         results.push({
@@ -755,7 +755,7 @@ async function collectFilteredQuestions(app, vaultIndex, criteria = {}) {
                     noteFolder: note.folder,
                     noteTags: note.tags,
                     noteUp: note.upRaw,
-                    noteUpLabel: note.upRaw.length > 0 ? (stripTimestampPrefix(note.upRaw[0]) || note.upRaw[0]) : "Ohne Oberthema",
+                    noteUpLabel: note.upRaw.length > 0 ? (stripTimestampPrefix(note.upRaw[0]) || note.upRaw[0]) : "No Parent Topic",
                     noteCreatedMs: note.createdMs
                 });
             }
@@ -796,14 +796,14 @@ function formatQuestionsMarkdown(questions, opts = {}) {
     const lines = [];
 
     if (opts.filterSummary) {
-        lines.push(`*Filter: ${opts.filterSummary} · ${questions.length} Callout${questions.length === 1 ? "" : "s"}*`);
+        lines.push(`*Filter: ${opts.filterSummary} · ${questions.length} callout${questions.length === 1 ? "" : "s"}*`);
         lines.push("");
     }
 
     if (groupBy === "flat") {
         for (const q of questions) {
             const link = `[[${q.noteBasename}|${q.noteTitle}]]`;
-            lines.push(`Quelle: ${link}`);
+            lines.push(`Source: ${link}`);
             lines.push(q.rawCallout);
             lines.push("");
         }
@@ -835,7 +835,7 @@ function formatQuestionsMarkdown(questions, opts = {}) {
         lines.push("");
         for (const q of grp.items) {
             if (groupBy === "up" || groupBy === "type") {
-                lines.push(`Quelle: [[${q.noteBasename}|${q.noteTitle}]]`);
+                lines.push(`Source: [[${q.noteBasename}|${q.noteTitle}]]`);
             }
             lines.push(q.rawCallout);
             lines.push("");
@@ -1080,7 +1080,7 @@ function resolveTemplaterPlaceholders(content, ctx = {}) {
 async function generateQuestionsNote(app, tp, questions, opts = {}) {
     const now = new Date();
     const tsPrefix = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, "0")}${String(now.getDate()).padStart(2, "0")}${String(now.getHours()).padStart(2, "0")}${String(now.getMinutes()).padStart(2, "0")}`;
-    const rawTitle = (opts.noteTitle || "Fragensammlung").trim().replace(/[\\/:*?"<>|]/g, "-");
+    const rawTitle = (opts.noteTitle || "Question Collection").trim().replace(/[\\/:*?"<>|]/g, "-");
     const hasLeadingTs = /^\d{8,14}\s*-\s*/.test(rawTitle);
     const baseName = (opts.useTimestamp && !hasLeadingTs) ? `${tsPrefix} - ${rawTitle}` : rawTitle;
     const folder = String(opts.targetFolder || "").trim().replace(/^\/+|\/+$/g, "");
@@ -1137,7 +1137,7 @@ async function generateQuestionsNote(app, tp, questions, opts = {}) {
             rawTemplate = await app.vault.read(tplFile);
         }
         if (!rawTemplate) {
-            rawTemplate = `---\n"created date": "${formatGermanDateTime(now)}"\ntags:\n  - fragen\n---\n`;
+            rawTemplate = `---\n"created date": "${formatGermanDateTime(now)}"\ntags:\n  - questions\n---\n`;
         } else {
             const rendered = await templateEngine.renderTemplateContent(app, tplFile, rawTemplate, {
                 fileName: finalBaseName,
@@ -1179,7 +1179,7 @@ async function generateQuestionsNote(app, tp, questions, opts = {}) {
     }
 
     if (typeof Notice !== "undefined") {
-        new Notice(`Notiz erstellt (${questions.length} Callouts): ${createdFile.path || targetPath}`, 4000);
+        new Notice(`Note created (${questions.length} callouts): ${createdFile.path || targetPath}`, 4000);
     }
     return createdFile;
 }
@@ -1328,7 +1328,7 @@ async function openQuestionsInRightSidebar(app, tp, payload) {
     }
     if (!leaf || !leaf.view || !leaf.view.containerEl) {
         if (typeof Notice !== "undefined") {
-            new Notice("Rechte Sidebar konnte nicht geöffnet werden.", 4000);
+            new Notice("Could not open the right sidebar.", 4000);
         }
         return false;
     }
@@ -1392,7 +1392,7 @@ async function openQuestionsInRightSidebar(app, tp, payload) {
 
     const searchInput = document.createElement("input");
     searchInput.type = "text";
-    searchInput.placeholder = "Callouts durchsuchen...";
+    searchInput.placeholder = "Search callouts...";
     searchInput.style.cssText = "flex: 1; min-width: 110px; padding: 4px 8px; font-size: 0.82em; border-radius: var(--input-radius, 5px); border: 1px solid var(--background-modifier-border); background: var(--background-modifier-form-field, var(--background-primary)); color: var(--text-normal);";
 
     // Build distinct callout types from loaded results
@@ -1408,7 +1408,7 @@ async function openQuestionsInRightSidebar(app, tp, payload) {
     typeSel.style.cssText = "padding: 4px 6px; font-size: 0.8em; border-radius: var(--input-radius, 5px); border: 1px solid var(--background-modifier-border); background: var(--background-modifier-form-field, var(--background-primary)); color: var(--text-normal);";
     const allTypeOpt = document.createElement("option");
     allTypeOpt.value = "all";
-    allTypeOpt.textContent = "Alle Typen";
+    allTypeOpt.textContent = "All types";
     typeSel.appendChild(allTypeOpt);
     for (const [tName, tCount] of sortedSidebarTypes) {
         const o = document.createElement("option");
@@ -1420,9 +1420,9 @@ async function openQuestionsInRightSidebar(app, tp, payload) {
     const statusSel = document.createElement("select");
     statusSel.style.cssText = "padding: 4px 6px; font-size: 0.8em; border-radius: var(--input-radius, 5px); border: 1px solid var(--background-modifier-border); background: var(--background-modifier-form-field, var(--background-primary)); color: var(--text-normal);";
     for (const optDef of [
-        { v: "all", l: "Alle" },
-        { v: "open", l: "Offen / Leer" },
-        { v: "answered", l: "Mit Inhalt" }
+        { v: "all", l: "All" },
+        { v: "open", l: "Open / Empty" },
+        { v: "answered", l: "With content" }
     ]) {
         const o = document.createElement("option");
         o.value = optDef.v;
@@ -1449,7 +1449,7 @@ async function openQuestionsInRightSidebar(app, tp, payload) {
         return b;
     };
 
-    const btnToggleAll = mkSmallBtn("Alle aufklappen");
+    const btnToggleAll = mkSmallBtn("Expand all");
     actionRow.appendChild(btnToggleAll);
 
     if (typeof payload.onEditFilters === "function") {
@@ -1458,7 +1458,7 @@ async function openQuestionsInRightSidebar(app, tp, payload) {
         actionRow.appendChild(btnFilter);
     }
     if (typeof payload.onSaveNote === "function") {
-        const btnSave = mkSmallBtn("Als Note", true);
+        const btnSave = mkSmallBtn("Save as note", true);
         btnSave.addEventListener("click", () => payload.onSaveNote(getVisibleQuestions()));
         actionRow.appendChild(btnSave);
     }
@@ -1500,7 +1500,7 @@ async function openQuestionsInRightSidebar(app, tp, payload) {
         if (visible.length === 0) {
             const empty = document.createElement("div");
             empty.style.cssText = "padding: 20px 10px; text-align: center; color: var(--text-muted); font-size: 0.85em;";
-            empty.textContent = "Keine Callouts für diese Auswahl.";
+            empty.textContent = "No callouts match this selection.";
             listEl.appendChild(empty);
             return;
         }
@@ -1528,7 +1528,7 @@ async function openQuestionsInRightSidebar(app, tp, payload) {
 
             const chev = document.createElement("button");
             chev.type = "button";
-            chev.title = isOpen ? "Inhalt einklappen" : "Inhalt aufklappen";
+            chev.title = isOpen ? "Collapse content" : "Expand content";
             chev.style.cssText = "background: transparent; border: none; padding: 0 3px; color: var(--text-muted); font-size: 0.9em; flex-shrink: 0; margin-top: 1px; cursor: pointer; user-select: none; line-height: 1.3;";
             chev.textContent = isOpen ? "▾" : "▸";
 
@@ -1549,8 +1549,8 @@ async function openQuestionsInRightSidebar(app, tp, payload) {
 
             const srcBtn = document.createElement("button");
             srcBtn.type = "button";
-            srcBtn.textContent = `${q.noteTitle} · Z. ${q.line + 1}`;
-            srcBtn.title = `Öffnen: ${q.notePath} (Zeile ${q.line + 1})`;
+            srcBtn.textContent = `${q.noteTitle} · L. ${q.line + 1}`;
+            srcBtn.title = `Open: ${q.notePath} (Line ${q.line + 1})`;
             srcBtn.style.cssText = "flex: 1 1 auto; min-width: 0; background: transparent; border: none; padding: 0; color: var(--text-muted); cursor: pointer; text-align: left; font-size: inherit; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-decoration: underline;";
             srcBtn.addEventListener("click", (e) => {
                 e.stopPropagation();
@@ -1567,8 +1567,8 @@ async function openQuestionsInRightSidebar(app, tp, payload) {
             const statusTag = document.createElement("span");
             statusTag.style.cssText = `padding: 1px 6px; border-radius: var(--radius-s, 4px); border: 1px solid ${q.hasAnswer ? "var(--background-modifier-border)" : "var(--interactive-accent)"}; color: ${q.hasAnswer ? "var(--text-muted)" : "var(--text-normal)"}; font-weight: ${q.hasAnswer ? "400" : "600"};`;
             statusTag.textContent = cType === "question"
-                ? (q.hasAnswer ? "Beantwortet" : "Offen")
-                : (q.hasAnswer ? "Inhalt" : "Leer");
+                ? (q.hasAnswer ? "Answered" : "Open")
+                : (q.hasAnswer ? "Content" : "Empty");
 
             badgeGroup.appendChild(typeBadge);
             badgeGroup.appendChild(statusTag);
@@ -1596,7 +1596,7 @@ async function openQuestionsInRightSidebar(app, tp, payload) {
             } else {
                 const noAns = document.createElement("div");
                 noAns.style.cssText = "color: var(--text-muted); font-style: italic;";
-                noAns.textContent = cType === "question" ? "Noch keine Antwort eingetragen." : "Kein Callout-Inhalt eingetragen.";
+                noAns.textContent = cType === "question" ? "No answer added yet." : "No callout content added.";
                 bodyWrap.appendChild(noAns);
             }
             card.appendChild(bodyWrap);
@@ -1607,12 +1607,12 @@ async function openQuestionsInRightSidebar(app, tp, payload) {
                     expandedSet.delete(itemKey);
                     bodyWrap.style.display = "none";
                     chev.textContent = "▸";
-                    chev.title = "Inhalt aufklappen";
+                    chev.title = "Expand content";
                 } else {
                     expandedSet.add(itemKey);
                     bodyWrap.style.display = "block";
                     chev.textContent = "▾";
-                    chev.title = "Inhalt einklappen";
+                    chev.title = "Collapse content";
                 }
             });
 
@@ -1627,7 +1627,7 @@ async function openQuestionsInRightSidebar(app, tp, payload) {
     btnToggleAll.addEventListener("click", () => {
         allExpanded = !allExpanded;
         expandedSet.clear();
-        btnToggleAll.textContent = allExpanded ? "Alle einklappen" : "Alle aufklappen";
+        btnToggleAll.textContent = allExpanded ? "Collapse all" : "Expand all";
         renderList();
     });
     searchInput.addEventListener("input", () => renderList());
@@ -1661,7 +1661,7 @@ function buildFilterSummary(state) {
         parts.push(`${uf.negated ? "-" : ""}up:${uf.value}`);
     }
     if (state.upRecursive && (state.upFilters || []).length > 0) {
-        parts.push("rekursiv");
+        parts.push("recursive");
     }
     if (state.createdPreset && state.createdPreset !== "all") {
         if (state.createdPreset === "custom") {
@@ -1672,9 +1672,9 @@ function buildFilterSummary(state) {
         }
     }
     if (state.status && state.status !== "all") {
-        parts.push(state.status === "open" ? "Nur offen/leer" : "Nur mit Inhalt");
+        parts.push(state.status === "open" ? "Open/empty only" : "With content only");
     }
-    return parts.length > 0 ? parts.join(" · ") : "Alle Callouts";
+    return parts.length > 0 ? parts.join(" · ") : "All callouts";
 }
 
 /**
@@ -1709,7 +1709,7 @@ function openQuestionFilterModal(app, tp, vaultIndex, initialState = {}) {
             status: initialState.status || "all",
             templatePath: initialState.templatePath || "",
             targetFolder: initialState.targetFolder || "",
-            noteTitle: initialState.noteTitle || "Callout-Sammlung",
+            noteTitle: initialState.noteTitle || "Callout Collection",
             useTimestamp: initialState.useTimestamp !== undefined ? Boolean(initialState.useTimestamp) : true,
             groupBy: initialState.groupBy || "note"
         };
@@ -1772,12 +1772,12 @@ function openQuestionFilterModal(app, tp, vaultIndex, initialState = {}) {
         `;
         const titleEl = document.createElement("div");
         titleEl.style.cssText = "font-size: 1.02em; font-weight: 600; color: var(--text-normal);";
-        titleEl.textContent = "Callouts suchen & filtern";
+        titleEl.textContent = "Search & Filter Callouts";
 
         const btnClose = document.createElement("button");
         btnClose.type = "button";
         btnClose.textContent = "×";
-        btnClose.title = "Schließen";
+        btnClose.title = "Close";
         btnClose.style.cssText = "background: transparent; border: none; color: var(--text-muted); font-size: 1.25em; line-height: 1; cursor: pointer; padding: 4px 8px;";
         btnClose.addEventListener("click", () => closeModal(null));
 
@@ -1801,14 +1801,14 @@ function openQuestionFilterModal(app, tp, vaultIndex, initialState = {}) {
         let renderTypePills = () => {};
 
         async function refreshLiveCount() {
-            previewStatus.textContent = "Zähle passende Callouts...";
+            previewStatus.textContent = "Counting matching callouts...";
             const res = await collectFilteredQuestions(app, vaultIndex, getCurrentCriteria());
             lastCollection = res;
             if (availableVaultTypes.length === 0 && res.calloutTypeCounts?.length > 0) {
                 availableVaultTypes = res.calloutTypeCounts;
             }
             renderTypePills(res.calloutTypeCounts || availableVaultTypes);
-            previewStatus.textContent = `${res.questions.length} Callout${res.questions.length === 1 ? "" : "s"} in ${res.notesWithQuestionsCount} von ${res.matchedNotesCount} gefilterten Notizen gefunden.`;
+            previewStatus.textContent = `Found ${res.questions.length} callout${res.questions.length === 1 ? "" : "s"} in ${res.notesWithQuestionsCount} of ${res.matchedNotesCount} filtered notes.`;
         }
 
         function scheduleRefresh() {
@@ -1880,7 +1880,7 @@ function openQuestionFilterModal(app, tp, vaultIndex, initialState = {}) {
 
             const addBtn = document.createElement("button");
             addBtn.type = "button";
-            addBtn.textContent = "Hinzufügen";
+            addBtn.textContent = "Add";
             addBtn.style.cssText = "padding: 5px 11px; border-radius: var(--button-radius, 5px); border: 1px solid var(--background-modifier-border); background: var(--interactive-normal, var(--background-primary)); color: var(--text-normal); cursor: pointer; font-size: 0.83em;";
 
             const commitInput = () => {
@@ -1925,7 +1925,7 @@ function openQuestionFilterModal(app, tp, vaultIndex, initialState = {}) {
         typeHdr.style.cssText = "display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px; flex-wrap: wrap;";
         const typeLbl = document.createElement("label");
         typeLbl.style.cssText = "font-size: 0.84em; font-weight: 600; color: var(--text-normal);";
-        typeLbl.textContent = "Callout-Typen (leer = alle verfügbaren Callouts; Klick zum Filtern oder '-typ' zum Ausschließen):";
+        typeLbl.textContent = "Callout types (empty = all available callouts; click to filter or '-type' to exclude):";
         typeHdr.appendChild(typeLbl);
         typeCard.appendChild(typeHdr);
 
@@ -1937,7 +1937,7 @@ function openQuestionFilterModal(app, tp, vaultIndex, initialState = {}) {
         typeCustomRow.style.cssText = "display: flex; gap: 6px;";
         const typeInp = document.createElement("input");
         typeInp.type = "text";
-        typeInp.placeholder = "Weiteren Callout-Typ eingeben (z. B. question, warning, -todo)...";
+        typeInp.placeholder = "Enter another callout type (e.g. question, warning, -todo)...";
         typeInp.setAttribute("list", "qcallout-types-list");
         typeInp.style.cssText = `${inputStyle} flex: 1;`;
 
@@ -1946,7 +1946,7 @@ function openQuestionFilterModal(app, tp, vaultIndex, initialState = {}) {
 
         const typeAddBtn = document.createElement("button");
         typeAddBtn.type = "button";
-        typeAddBtn.textContent = "Hinzufügen";
+        typeAddBtn.textContent = "Add";
         typeAddBtn.style.cssText = "padding: 5px 11px; border-radius: var(--button-radius, 5px); border: 1px solid var(--background-modifier-border); background: var(--interactive-normal, var(--background-primary)); color: var(--text-normal); cursor: pointer; font-size: 0.83em;";
 
         const commitTypeInput = () => {
@@ -1990,7 +1990,7 @@ function openQuestionFilterModal(app, tp, vaultIndex, initialState = {}) {
             const allBtn = document.createElement("button");
             allBtn.type = "button";
             const isAllActive = state.typeFilters.length === 0;
-            allBtn.textContent = "Alle Typen";
+            allBtn.textContent = "All types";
             allBtn.style.cssText = isAllActive
                 ? "padding: 3px 9px; font-size: 0.8em; font-weight: 600; border-radius: var(--radius-s, 4px); border: 1px solid var(--interactive-accent); background: var(--interactive-accent); color: var(--text-on-accent, #ffffff); cursor: pointer;"
                 : "padding: 3px 9px; font-size: 0.8em; font-weight: 500; border-radius: var(--radius-s, 4px); border: 1px solid var(--background-modifier-border); background: var(--background-primary); color: var(--text-muted); cursor: pointer;";
@@ -2043,8 +2043,8 @@ function openQuestionFilterModal(app, tp, vaultIndex, initialState = {}) {
 
         // 1. Tags filter
         body.appendChild(buildChipFilterSection({
-            label: "Tags (UND-verknüpft, mit '-' negierbar, z. B. physik oder -archiv):",
-            placeholder: "Tag eingeben und Enter drücken...",
+            label: "Tags (AND-combined, negate with '-', e.g. physics or -archive):",
+            placeholder: "Enter tag and press Enter...",
             datalistId: "qcallout-tags-list",
             suggestions: vaultIndex.allTags,
             listRef: state.tagFilters
@@ -2061,11 +2061,11 @@ function openQuestionFilterModal(app, tp, vaultIndex, initialState = {}) {
             scheduleRefresh();
         });
         recLabel.appendChild(recCb);
-        recLabel.appendChild(document.createTextNode("Unterthemen (rekursiv) einschließen"));
+        recLabel.appendChild(document.createTextNode("Include subtopics (recursive)"));
 
         body.appendChild(buildChipFilterSection({
-            label: "Oberthema / up (UND-verknüpft, mit '-' negierbar):",
-            placeholder: "up-Notiz eingeben und Enter drücken...",
+            label: "Parent topic / up (AND-combined, negate with '-'):",
+            placeholder: "Enter up note and press Enter...",
             datalistId: "qcallout-up-list",
             suggestions: vaultIndex.allUps,
             listRef: state.upFilters,
@@ -2082,18 +2082,18 @@ function openQuestionFilterModal(app, tp, vaultIndex, initialState = {}) {
         const dateCol = document.createElement("div");
         const dateLbl = document.createElement("label");
         dateLbl.style.cssText = labelStyle;
-        dateLbl.textContent = "Erstellungszeitraum (created):";
+        dateLbl.textContent = "Created date range (created):";
 
         const presetSel = document.createElement("select");
         presetSel.style.cssText = `${inputStyle} width: 100%;`;
         for (const p of [
-            { v: "all", l: "Alle Zeiträume" },
-            { v: "heute", l: "Heute" },
-            { v: ">=7d", l: "Letzte 7 Tage" },
-            { v: ">=30d", l: "Letzte 30 Tage" },
-            { v: ">=90d", l: "Letzte 90 Tage" },
-            { v: ">=180d", l: "Letzte 6 Monate" },
-            { v: "custom", l: "Eigener Zeitraum (Von .. Bis)" }
+            { v: "all", l: "All time" },
+            { v: "today", l: "Today" },
+            { v: ">=7d", l: "Last 7 days" },
+            { v: ">=30d", l: "Last 30 days" },
+            { v: ">=90d", l: "Last 90 days" },
+            { v: ">=180d", l: "Last 6 months" },
+            { v: "custom", l: "Custom range (From .. To)" }
         ]) {
             const o = document.createElement("option");
             o.value = p.v;
@@ -2107,13 +2107,13 @@ function openQuestionFilterModal(app, tp, vaultIndex, initialState = {}) {
 
         const fromInp = document.createElement("input");
         fromInp.type = "text";
-        fromInp.placeholder = "Von (z. B. 01.10.2026 oder 14d)";
+        fromInp.placeholder = "From (e.g. 2026-10-01 or 14d)";
         fromInp.value = state.createdFrom;
         fromInp.style.cssText = `${inputStyle} width: 100%;`;
 
         const toInp = document.createElement("input");
         toInp.type = "text";
-        toInp.placeholder = "Bis (z. B. 26.11.2026 oder heute)";
+        toInp.placeholder = "To (e.g. 2026-11-26 or today)";
         toInp.value = state.createdTo;
         toInp.style.cssText = `${inputStyle} width: 100%;`;
 
@@ -2135,13 +2135,13 @@ function openQuestionFilterModal(app, tp, vaultIndex, initialState = {}) {
         const statusCol = document.createElement("div");
         const statusLbl = document.createElement("label");
         statusLbl.style.cssText = labelStyle;
-        statusLbl.textContent = "Inhalt- / Antwort-Status:";
+        statusLbl.textContent = "Content / answer status:";
         const statusSel = document.createElement("select");
         statusSel.style.cssText = `${inputStyle} width: 100%;`;
         for (const sOpt of [
-            { v: "all", l: "Alle Callouts" },
-            { v: "open", l: "Nur offen / leer (ohne Inhalt)" },
-            { v: "answered", l: "Nur mit Inhalt / beantwortet" }
+            { v: "all", l: "All callouts" },
+            { v: "open", l: "Open / empty only (no content)" },
+            { v: "answered", l: "With content / answered only" }
         ]) {
             const o = document.createElement("option");
             o.value = sOpt.v;
@@ -2170,20 +2170,20 @@ function openQuestionFilterModal(app, tp, vaultIndex, initialState = {}) {
 
         const noteCardTitle = document.createElement("div");
         noteCardTitle.style.cssText = labelStyle;
-        noteCardTitle.textContent = "Optionen für Note-Generierung (Callouts direkt unter Frontmatter):";
+        noteCardTitle.textContent = "Note generation options (callouts placed directly below frontmatter):";
         noteCard.appendChild(noteCardTitle);
 
         const noteGrid = document.createElement("div");
         noteGrid.style.cssText = "display: grid; grid-template-columns: 1fr 1fr; gap: 8px;";
 
         const tplItems = [
-            { path: "", label: "-- Standard-Frontmatter (kein Template) --" },
+            { path: "", label: "-- Default frontmatter (no template) --" },
             ...templates
         ];
         const initialTplItem = templates.find(t => t.path === state.templatePath);
         const tplInp = document.createElement("input");
         tplInp.type = "text";
-        tplInp.placeholder = "Template suchen... (leer = Standard)";
+        tplInp.placeholder = "Search template... (empty = default)";
         tplInp.value = initialTplItem ? initialTplItem.label : "";
         tplInp.setAttribute("list", "qcallout-tpl-list");
         tplInp.style.cssText = `${inputStyle} width: 100%;`;
@@ -2233,10 +2233,10 @@ function openQuestionFilterModal(app, tp, vaultIndex, initialState = {}) {
         const grpSel = document.createElement("select");
         grpSel.style.cssText = `${inputStyle} width: 100%;`;
         for (const g of [
-            { v: "note", l: "Gruppierung: Nach Notiz" },
-            { v: "up", l: "Gruppierung: Nach Oberthema (up)" },
-            { v: "type", l: "Gruppierung: Nach Callout-Typ ([!type])" },
-            { v: "flat", l: "Gruppierung: Flache Liste" }
+            { v: "note", l: "Group by: Note" },
+            { v: "up", l: "Group by: Parent topic (up)" },
+            { v: "type", l: "Group by: Callout type ([!type])" },
+            { v: "flat", l: "Group by: Flat list" }
         ]) {
             const o = document.createElement("option");
             o.value = g.v;
@@ -2248,14 +2248,14 @@ function openQuestionFilterModal(app, tp, vaultIndex, initialState = {}) {
 
         const titleInp = document.createElement("input");
         titleInp.type = "text";
-        titleInp.placeholder = "Notiztitel (z. B. Callout-Sammlung)";
+        titleInp.placeholder = "Note title (e.g. Callout Collection)";
         titleInp.value = state.noteTitle;
         titleInp.style.cssText = `${inputStyle} width: 100%;`;
         titleInp.addEventListener("input", () => { state.noteTitle = titleInp.value; });
 
         const folderInp = document.createElement("input");
         folderInp.type = "text";
-        folderInp.placeholder = "Zielordner (leer = Vault-Root)";
+        folderInp.placeholder = "Target folder (empty = vault root)";
         folderInp.value = state.targetFolder;
         folderInp.setAttribute("list", "qcallout-folders-list");
         folderInp.style.cssText = `${inputStyle} width: 100%;`;
@@ -2285,7 +2285,7 @@ function openQuestionFilterModal(app, tp, vaultIndex, initialState = {}) {
         tsCb.checked = state.useTimestamp;
         tsCb.addEventListener("change", () => { state.useTimestamp = tsCb.checked; });
         tsLabel.appendChild(tsCb);
-        tsLabel.appendChild(document.createTextNode("Zeitstempel-Präfix im Dateinamen (YYYYMMDDHHmm - ...)"));
+        tsLabel.appendChild(document.createTextNode("Timestamp prefix in filename (YYYYMMDDHHmm - ...)"));
         noteCard.appendChild(tsLabel);
 
         body.appendChild(noteCard);
@@ -2300,18 +2300,18 @@ function openQuestionFilterModal(app, tp, vaultIndex, initialState = {}) {
 
         const btnNote = document.createElement("button");
         btnNote.type = "button";
-        btnNote.textContent = "Note generieren";
+        btnNote.textContent = "Generate note";
         btnNote.style.cssText = "padding: 7px 14px; border-radius: var(--button-radius, 5px); border: 1px solid var(--background-modifier-border); background: var(--interactive-normal, var(--background-primary)); color: var(--text-normal); cursor: pointer; font-weight: 500; font-size: 0.88em;";
 
         const btnSidebar = document.createElement("button");
         btnSidebar.type = "button";
-        btnSidebar.textContent = "In Sidebar öffnen";
+        btnSidebar.textContent = "Open in sidebar";
         btnSidebar.style.cssText = "padding: 7px 15px; border-radius: var(--button-radius, 5px); border: none; background: var(--interactive-accent); color: var(--text-on-accent, #ffffff); cursor: pointer; font-weight: 600; font-size: 0.88em;";
 
         btnNote.addEventListener("click", async () => {
             const col = await collectFilteredQuestions(app, vaultIndex, getCurrentCriteria());
             if (col.questions.length === 0) {
-                if (typeof Notice !== "undefined") new Notice("Keine passenden Callouts gefunden.", 3500);
+                if (typeof Notice !== "undefined") new Notice("No matching callouts found.", 3500);
                 return;
             }
             const summary = buildFilterSummary(state);
@@ -2329,7 +2329,7 @@ function openQuestionFilterModal(app, tp, vaultIndex, initialState = {}) {
         btnSidebar.addEventListener("click", async () => {
             const col = await collectFilteredQuestions(app, vaultIndex, getCurrentCriteria());
             if (col.questions.length === 0) {
-                if (typeof Notice !== "undefined") new Notice("Keine passenden Callouts gefunden.", 3500);
+                if (typeof Notice !== "undefined") new Notice("No matching callouts found.", 3500);
                 return;
             }
             const summary = buildFilterSummary(state);
@@ -2378,7 +2378,7 @@ function findQuestionCallouts(tp, options = {}) {
     const promise = (async () => {
         const app = tp?.app || (typeof window !== "undefined" ? window.app : null);
         if (!app || !app.vault) {
-            throw new Error("Obsidian App/Vault nicht verfügbar.");
+            throw new Error("Obsidian App/Vault is not available.");
         }
 
         const vaultIndex = buildQuestionVaultIndex(app, options);

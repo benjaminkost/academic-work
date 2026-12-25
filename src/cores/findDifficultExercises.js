@@ -1,8 +1,8 @@
 /**
  * Core Module: findDifficultExercises
  *
- * Scans all notes tagged with a configurable exercise note tag (default: `#aufgaben`)
- * for sub-tasks/headings/notes marked with a configurable marker tag (default: `#schwer`).
+ * Scans all notes tagged with a configurable exercise note tag (default: `#exercises`)
+ * for sub-tasks/headings/notes marked with a configurable marker tag (default: `#difficult`).
  *
  * Supports user-defined filtering by:
  *  - Referenced links (in YAML frontmatter AND note body, optionally scoped to sub-task level)
@@ -322,11 +322,11 @@ function extractInlineTagsFromLine(line) {
 }
 
 function isStructuralContainerHeading(cleanHeading) {
-    return /^(?:referenz|verknüpfung|verknuepfung|inhalt|quellen|sources|übungsaufgaben)$/i.test(cleanHeading.trim());
+    return /^(?:referenz|reference|verknüpfung|verknuepfung|links|inhalt|contents?|quellen|sources|übungsaufgaben|exercises)$/i.test(cleanHeading.trim());
 }
 
 /**
- * Extracts all sub-tasks / headings marked with `markerTag` (e.g. `schwer`) from a Markdown note.
+ * Extracts all sub-tasks / headings marked with `markerTag` (e.g. `difficult`) from a Markdown note.
  */
 function extractMarkedSubtasks(content, markerTag, fileCache = null) {
     const normMarker = normalizeTagName(markerTag);
@@ -441,7 +441,7 @@ function extractMarkedSubtasks(content, markerTag, fileCache = null) {
             const extraTags = lineTags.filter(t => !tagMatchesFilter(t, normMarker));
             const label = (currentHeadingClean && cleanedLine)
                 ? `${currentHeadingClean} – ${cleanedLine}`
-                : (cleanedLine || currentHeadingClean || `Zeile ${i + 1}`);
+                : (cleanedLine || currentHeadingClean || `Line ${i + 1}`);
 
             matches.push({
                 label,
@@ -461,10 +461,10 @@ function extractMarkedSubtasks(content, markerTag, fileCache = null) {
         const { frontmatterTags, allTags } = extractNoteTags(fileCache, text);
         if (frontmatterTags.some(t => tagMatchesFilter(t, normMarker))) {
             matches.push({
-                label: "(Gesamte Notiz)",
+                label: "(Entire note)",
                 headingRaw: "",
                 headingClean: "",
-                subtaskText: "(Gesamte Notiz)",
+                subtaskText: "(Entire note)",
                 line: 0,
                 fromFrontmatter: true,
                 extraTags: [],
@@ -488,13 +488,13 @@ function linkListMatchesQuery(linksList, queryLower) {
 }
 
 /**
- * Builds a live index of all Markdown notes matching `exerciseNoteTag` (default: `aufgaben`).
+ * Builds a live index of all Markdown notes matching `exerciseNoteTag` (default: `exercises`).
  */
 async function buildExerciseVaultIndex(app, options = {}) {
     const mdFiles = (app?.vault && typeof app.vault.getMarkdownFiles === "function")
         ? app.vault.getMarkdownFiles()
         : [];
-    const exerciseTag = normalizeTagName(options.exerciseNoteTag || "aufgaben") || "aufgaben";
+    const exerciseTag = normalizeTagName(options.exerciseNoteTag || "exercises") || "exercises";
     const tplFolder = String(options.templateFolder || "").trim().replace(/^\/+|\/+$/g, "");
     const excludePrefix = tplFolder ? `${tplFolder.split("/")[0]}/` : "";
 
@@ -593,10 +593,10 @@ async function buildExerciseVaultIndex(app, options = {}) {
 
 /**
  * Filters indexed exercise notes by user-defined tag filters and link filters (note-level or sub-task-level)
- * and extracts all sub-tasks marked with `difficultTaskTag` (default: `schwer`).
+ * and extracts all sub-tasks marked with `difficultTaskTag` (default: `difficult`).
  */
 function collectFilteredDifficultExercises(vaultIndex, criteria = {}) {
-    const difficultTag = normalizeTagName(criteria.difficultTaskTag || "schwer") || "schwer";
+    const difficultTag = normalizeTagName(criteria.difficultTaskTag || "difficult") || "difficult";
     const tagFilters = Array.isArray(criteria.tagFilters) ? criteria.tagFilters : [];
     const linkFilters = Array.isArray(criteria.linkFilters) ? criteria.linkFilters : [];
     const filterLinksOnSubtaskLevel = Boolean(criteria.filterLinksOnSubtaskLevel);
@@ -725,7 +725,7 @@ function formatDifficultExercisesMarkdown(matchedNotes, opts = {}) {
     const totalSubtasks = matchedNotes.reduce((acc, n) => acc + n.subtasks.length, 0);
 
     if (opts.filterSummary) {
-        lines.push(`*Filter: ${opts.filterSummary} · ${totalSubtasks} Teilaufgabe${totalSubtasks === 1 ? "" : "n"} in ${matchedNotes.length} Aufgaben-Notiz${matchedNotes.length === 1 ? "" : "en"}*`);
+        lines.push(`*Filter: ${opts.filterSummary} · ${totalSubtasks} subtask${totalSubtasks === 1 ? "" : "s"} in ${matchedNotes.length} exercise note${matchedNotes.length === 1 ? "" : "s"}*`);
         lines.push("");
     }
 
@@ -745,20 +745,20 @@ function buildExerciseFilterSummary(state, effectiveTagFilters, effectiveLinkFil
     const tags = effectiveTagFilters || state.tagFilters || [];
     const links = effectiveLinkFilters || state.linkFilters || [];
     const parts = [
-        `#${normalizeTagName(state.exerciseNoteTag || "aufgaben")}`,
-        `#${normalizeTagName(state.difficultTaskTag || "schwer")}`
+        `#${normalizeTagName(state.exerciseNoteTag || "exercises")}`,
+        `#${normalizeTagName(state.difficultTaskTag || "difficult")}`
     ];
     for (const lf of links) {
         parts.push(`${lf.negated ? "-" : ""}[[${lf.value}]]`);
     }
     if (state.filterLinksOnSubtaskLevel && links.length > 0) {
-        parts.push("Teilaufgaben-Ebene");
+        parts.push("subtask level");
     }
     for (const tf of tags) {
         parts.push(`${tf.negated ? "-" : ""}#${tf.value}`);
     }
     if (state.onlyFrontmatterTags && tags.length > 0) {
-        parts.push("nur Frontmatter-Tags");
+        parts.push("frontmatter tags only");
     }
     return parts.join(" · ");
 }
@@ -766,7 +766,7 @@ function buildExerciseFilterSummary(state, effectiveTagFilters, effectiveLinkFil
 async function generateDifficultExercisesNote(app, tp, matchedNotes, opts = {}) {
     const now = new Date();
     const tsPrefix = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, "0")}${String(now.getDate()).padStart(2, "0")}${String(now.getHours()).padStart(2, "0")}${String(now.getMinutes()).padStart(2, "0")}`;
-    const rawTitle = (opts.noteTitle || "Schwere Aufgaben").trim().replace(/[\\/:*?"<>|]/g, "-");
+    const rawTitle = (opts.noteTitle || "Difficult Exercises").trim().replace(/[\\/:*?"<>|]/g, "-");
     const hasLeadingTs = /^\d{8,14}\s*-\s*/.test(rawTitle);
     const baseName = (opts.useTimestamp && !hasLeadingTs) ? `${tsPrefix} - ${rawTitle}` : rawTitle;
     const folder = String(opts.targetFolder || "").trim().replace(/^\/+|\/+$/g, "");
@@ -812,7 +812,7 @@ async function generateDifficultExercisesNote(app, tp, matchedNotes, opts = {}) 
         const yyyy = now.getFullYear();
         const hh = String(now.getHours()).padStart(2, "0");
         const min = String(now.getMinutes()).padStart(2, "0");
-        renderedTemplate = `---\n"created date": "${dd}.${mm}.${yyyy} ${hh}:${min}"\ntags:\n  - aufgaben-uebersicht\n---\n`;
+        renderedTemplate = `---\n"created date": "${dd}.${mm}.${yyyy} ${hh}:${min}"\ntags:\n  - exercises-overview\n---\n`;
     }
 
     const totalSubtasks = matchedNotes.reduce((acc, n) => acc + n.subtasks.length, 0);
@@ -831,7 +831,7 @@ async function generateDifficultExercisesNote(app, tp, matchedNotes, opts = {}) 
     }
 
     if (typeof Notice !== "undefined") {
-        new Notice(`Aufgaben-Übersicht erstellt (${totalSubtasks} Teilaufgaben): ${createdFile.path || targetPath}`, 4000);
+        new Notice(`Exercise review note created (${totalSubtasks} subtask${totalSubtasks === 1 ? "" : "s"}): ${createdFile.path || targetPath}`, 4000);
     }
 
     return createdFile;
@@ -940,15 +940,15 @@ function openDifficultExercisesModal(app, tp, initialIndex, initialState = {}) {
 
         let currentIndex = initialIndex;
         const state = {
-            exerciseNoteTag: normalizeTagName(initialState.exerciseNoteTag || "aufgaben") || "aufgaben",
-            difficultTaskTag: normalizeTagName(initialState.difficultTaskTag || "schwer") || "schwer",
+            exerciseNoteTag: normalizeTagName(initialState.exerciseNoteTag || "exercises") || "exercises",
+            difficultTaskTag: normalizeTagName(initialState.difficultTaskTag || "difficult") || "difficult",
             linkFilters: Array.isArray(initialState.linkFilters) ? [...initialState.linkFilters] : [],
             tagFilters: Array.isArray(initialState.tagFilters) ? [...initialState.tagFilters] : [],
             filterLinksOnSubtaskLevel: Boolean(initialState.filterLinksOnSubtaskLevel),
             onlyFrontmatterTags: Boolean(initialState.onlyFrontmatterTags),
             templatePath: initialState.templatePath || "",
             targetFolder: initialState.targetFolder || "",
-            noteTitle: initialState.noteTitle || "Schwere Aufgaben",
+            noteTitle: initialState.noteTitle || "Difficult Exercises",
             useTimestamp: initialState.useTimestamp !== undefined ? Boolean(initialState.useTimestamp) : true
         };
 
@@ -962,7 +962,7 @@ function openDifficultExercisesModal(app, tp, initialIndex, initialState = {}) {
 
             const titleEl = document.createElement("div");
             titleEl.style.cssText = "font-size: 1.05em; font-weight: 600; color: var(--text-normal); margin-bottom: 12px;";
-            titleEl.textContent = "Schwere Teilaufgaben filtern & sammeln";
+            titleEl.textContent = "Filter & Collect Difficult Exercises";
             hostEl.appendChild(titleEl);
 
             const previewStatus = document.createElement("div");
@@ -990,14 +990,14 @@ function openDifficultExercisesModal(app, tp, initialIndex, initialState = {}) {
                     onlyFrontmatterTags: state.onlyFrontmatterTags
                 });
                 renderTagQuickPills(res.availableDifficultNoteTags || []);
-                previewStatus.textContent = `${res.totalSubtasksCount} markierte Teilaufgabe${res.totalSubtasksCount === 1 ? "" : "n"} (#${normalizeTagName(state.difficultTaskTag)}) in ${res.matchedNotesCount} von ${res.scannedExerciseNotesCount} #${normalizeTagName(state.exerciseNoteTag)}-Notizen gefunden.`;
+                previewStatus.textContent = `Found ${res.totalSubtasksCount} marked subtask${res.totalSubtasksCount === 1 ? "" : "s"} (#${normalizeTagName(state.difficultTaskTag)}) in ${res.matchedNotesCount} of ${res.scannedExerciseNotesCount} #${normalizeTagName(state.exerciseNoteTag)} notes.`;
             };
 
             const scheduleRefresh = (reindex = false) => {
                 if (refreshTimer) clearTimeout(refreshTimer);
                 refreshTimer = setTimeout(async () => {
                     if (reindex) {
-                        previewStatus.textContent = "Durchsuche Aufgaben-Notizen...";
+                        previewStatus.textContent = "Scanning exercise notes...";
                         currentIndex = await buildExerciseVaultIndex(app, {
                             exerciseNoteTag: state.exerciseNoteTag,
                             templateFolder: initialState.templateFolder
@@ -1007,7 +1007,7 @@ function openDifficultExercisesModal(app, tp, initialIndex, initialState = {}) {
                 }, reindex ? 220 : 60);
             };
 
-            // 1. Configurable Base Tags (Aufgaben-Tag & Schwierigkeits-Tag)
+            // 1. Configurable Base Tags (Exercise note tag & marker tag)
             const baseCard = document.createElement("div");
             baseCard.style.cssText = cardStyle;
             const baseGrid = document.createElement("div");
@@ -1016,14 +1016,14 @@ function openDifficultExercisesModal(app, tp, initialIndex, initialState = {}) {
             const exCol = document.createElement("div");
             const exLbl = document.createElement("label");
             exLbl.style.cssText = labelStyle;
-            exLbl.textContent = "Aufgaben-Notiz-Tag:";
+            exLbl.textContent = "Exercise note tag:";
             const exInp = document.createElement("input");
             exInp.type = "text";
             exInp.value = state.exerciseNoteTag;
-            exInp.placeholder = "aufgaben";
+            exInp.placeholder = "exercises";
             exInp.style.cssText = `${inputStyle} width: 100%;`;
             exInp.addEventListener("input", () => {
-                state.exerciseNoteTag = normalizeTagName(exInp.value) || "aufgaben";
+                state.exerciseNoteTag = normalizeTagName(exInp.value) || "exercises";
                 scheduleRefresh(true);
             });
             attachDynamicInputSuggest(
@@ -1043,14 +1043,14 @@ function openDifficultExercisesModal(app, tp, initialIndex, initialState = {}) {
             const diffCol = document.createElement("div");
             const diffLbl = document.createElement("label");
             diffLbl.style.cssText = labelStyle;
-            diffLbl.textContent = "Markierungs-Tag für Teilaufgaben:";
+            diffLbl.textContent = "Subtask marker tag:";
             const diffInp = document.createElement("input");
             diffInp.type = "text";
             diffInp.value = state.difficultTaskTag;
-            diffInp.placeholder = "schwer";
+            diffInp.placeholder = "difficult";
             diffInp.style.cssText = `${inputStyle} width: 100%;`;
             diffInp.addEventListener("input", () => {
-                state.difficultTaskTag = normalizeTagName(diffInp.value) || "schwer";
+                state.difficultTaskTag = normalizeTagName(diffInp.value) || "difficult";
                 scheduleRefresh(false);
             });
             attachDynamicInputSuggest(
@@ -1132,7 +1132,7 @@ function openDifficultExercisesModal(app, tp, initialIndex, initialState = {}) {
 
                 const addBtn = document.createElement("button");
                 addBtn.type = "button";
-                addBtn.textContent = "Hinzufügen";
+                addBtn.textContent = "Add";
                 addBtn.style.cssText = "padding: 5px 11px; border-radius: var(--button-radius, 5px); border: 1px solid var(--background-modifier-border); background: var(--interactive-normal, var(--background-primary)); color: var(--text-normal); cursor: pointer; font-size: 0.83em;";
 
                 const commitRawValue = (rawStr) => {
@@ -1191,11 +1191,11 @@ function openDifficultExercisesModal(app, tp, initialIndex, initialState = {}) {
                 scheduleRefresh(false);
             });
             subToggleLbl.appendChild(subToggleCb);
-            subToggleLbl.appendChild(document.createTextNode("Nur Teilaufgaben mit diesem Link"));
+            subToggleLbl.appendChild(document.createTextNode("Only subtasks containing this link"));
 
             const linkSection = buildChipFilterBox({
-                label: "Verwendete Links (Frontmatter & Inhalt, UND-verknüpft, mit '-' negierbar):",
-                placeholder: "Verlinkte Notiz/Thema suchen (Vorschlagsliste oder direkt tippen)...",
+                label: "Referenced links (frontmatter & body, AND-combined, prefix '-' to exclude):",
+                placeholder: "Search linked note/topic (select from suggestions or type directly)...",
                 listRef: state.linkFilters,
                 extraControl: subToggleLbl,
                 stripHash: false,
@@ -1207,7 +1207,7 @@ function openDifficultExercisesModal(app, tp, initialIndex, initialState = {}) {
             linkInputEl = linkSection.inp;
             hostEl.appendChild(linkSection.box);
 
-            // 3. Tag Filter (with clickable quick-tag pills + "Nur Frontmatter-Tags" toggle + native Suggestor)
+            // 3. Tag Filter (with clickable quick-tag pills + "Frontmatter tags only" toggle + native Suggestor)
             const fmOnlyLbl = document.createElement("label");
             fmOnlyLbl.style.cssText = "display: inline-flex; align-items: center; gap: 5px; font-size: 0.8em; color: var(--text-muted); cursor: pointer;";
             const fmOnlyCb = document.createElement("input");
@@ -1218,14 +1218,14 @@ function openDifficultExercisesModal(app, tp, initialIndex, initialState = {}) {
                 scheduleRefresh(false);
             });
             fmOnlyLbl.appendChild(fmOnlyCb);
-            fmOnlyLbl.appendChild(document.createTextNode("Nur Frontmatter-Tags"));
+            fmOnlyLbl.appendChild(document.createTextNode("Frontmatter tags only"));
 
             const quickTagPillsWrap = document.createElement("div");
             quickTagPillsWrap.style.cssText = "display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 7px;";
 
             const tagSection = buildChipFilterBox({
-                label: "Tags der Aufgaben-Notiz (UND-verknüpft, mit '-' negierbar):",
-                placeholder: "Tag suchen oder klicken (z. B. WS-26-... oder -ausgelassen)...",
+                label: "Exercise note tags (AND-combined, prefix '-' to exclude):",
+                placeholder: "Search or click a tag (e.g. CS101 or -skipped)...",
                 listRef: state.tagFilters,
                 extraControl: fmOnlyLbl,
                 stripHash: true,
@@ -1288,20 +1288,20 @@ function openDifficultExercisesModal(app, tp, initialIndex, initialState = {}) {
 
             const noteHdr = document.createElement("div");
             noteHdr.style.cssText = labelStyle;
-            noteHdr.textContent = "Optionen für die generierte Übersichtsnotiz:";
+            noteHdr.textContent = "Options for the generated review note:";
             noteCard.appendChild(noteHdr);
 
             const noteGrid = document.createElement("div");
             noteGrid.style.cssText = "display: grid; grid-template-columns: 1fr 1fr; gap: 8px;";
 
             const tplItems = [
-                { path: "", label: "-- Standard-Frontmatter (kein Template) --" },
+                { path: "", label: "-- Default frontmatter (no template) --" },
                 ...templates
             ];
             const initialTplItem = templates.find(t => t.path === state.templatePath);
             const tplInp = document.createElement("input");
             tplInp.type = "text";
-            tplInp.placeholder = "Template suchen... (leer = Standard)";
+            tplInp.placeholder = "Search template... (leave empty for default)";
             tplInp.value = initialTplItem ? initialTplItem.label : "";
             tplInp.style.cssText = `${inputStyle} width: 100%;`;
 
@@ -1329,14 +1329,14 @@ function openDifficultExercisesModal(app, tp, initialIndex, initialState = {}) {
 
             const titleInp = document.createElement("input");
             titleInp.type = "text";
-            titleInp.placeholder = "Notiztitel (z. B. Schwere Aufgaben)";
+            titleInp.placeholder = "Note title (e.g. Difficult Exercises)";
             titleInp.value = state.noteTitle;
             titleInp.style.cssText = `${inputStyle} width: 100%;`;
             titleInp.addEventListener("input", () => { state.noteTitle = titleInp.value; });
 
             const folderInp = document.createElement("input");
             folderInp.type = "text";
-            folderInp.placeholder = "Zielordner (leer = Vault-Root)";
+            folderInp.placeholder = "Target folder (leave empty for vault root)";
             folderInp.value = state.targetFolder;
             folderInp.style.cssText = `${inputStyle} width: 100%; grid-column: span 2;`;
             folderInp.addEventListener("input", () => { state.targetFolder = folderInp.value.trim(); });
@@ -1364,7 +1364,7 @@ function openDifficultExercisesModal(app, tp, initialIndex, initialState = {}) {
             tsCb.checked = state.useTimestamp;
             tsCb.addEventListener("change", () => { state.useTimestamp = tsCb.checked; });
             tsLabel.appendChild(tsCb);
-            tsLabel.appendChild(document.createTextNode("Zeitstempel-Präfix im Dateinamen (YYYYMMDDHHmm - ...)"));
+            tsLabel.appendChild(document.createTextNode("Timestamp prefix in filename (YYYYMMDDHHmm - ...)"));
             noteCard.appendChild(tsLabel);
 
             hostEl.appendChild(noteCard);
@@ -1375,7 +1375,7 @@ function openDifficultExercisesModal(app, tp, initialIndex, initialState = {}) {
 
             const cancelBtn = document.createElement("button");
             cancelBtn.type = "button";
-            cancelBtn.textContent = "Abbrechen";
+            cancelBtn.textContent = "Cancel";
             cancelBtn.style.cssText = "padding: 7px 14px; border-radius: var(--button-radius, 5px); border: 1px solid var(--background-modifier-border); background: var(--interactive-normal, var(--background-primary)); color: var(--text-normal); cursor: pointer; font-weight: 500; font-size: 0.88em;";
             cancelBtn.addEventListener("click", () => {
                 if (!resolved) {
@@ -1387,7 +1387,7 @@ function openDifficultExercisesModal(app, tp, initialIndex, initialState = {}) {
 
             const createBtn = document.createElement("button");
             createBtn.type = "button";
-            createBtn.textContent = "Übersichtsnotiz erstellen";
+            createBtn.textContent = "Create review note";
             createBtn.style.cssText = "padding: 7px 15px; border-radius: var(--button-radius, 5px); border: none; background: var(--interactive-accent); color: var(--text-on-accent, #ffffff); cursor: pointer; font-weight: 600; font-size: 0.88em;";
 
             createBtn.addEventListener("click", async () => {
@@ -1402,7 +1402,7 @@ function openDifficultExercisesModal(app, tp, initialIndex, initialState = {}) {
                 });
                 if (col.matchedNotes.length === 0) {
                     if (typeof Notice !== "undefined") {
-                        new Notice("Keine passenden markierten Teilaufgaben gefunden.", 3500);
+                        new Notice("No matching marked subtasks found.", 3500);
                     }
                     return;
                 }
@@ -1471,23 +1471,23 @@ function openDifficultExercisesModal(app, tp, initialIndex, initialState = {}) {
 }
 
 /**
- * Main entry point for finding difficult exercises across `#aufgaben` notes.
+ * Main entry point for finding difficult exercises across `#exercises` notes.
  */
 function findDifficultExercises(tp, options = {}) {
     const promise = (async () => {
         const app = tp?.app || (typeof window !== "undefined" ? window.app : null);
         if (!app || !app.vault) {
-            throw new Error("Obsidian App/Vault nicht verfügbar.");
+            throw new Error("Obsidian app/vault is not available.");
         }
 
         const index = await buildExerciseVaultIndex(app, {
-            exerciseNoteTag: options.exerciseNoteTag || "aufgaben",
+            exerciseNoteTag: options.exerciseNoteTag || "exercises",
             templateFolder: options.templateFolder || ""
         });
 
         if (options.skipPrompt || typeof document === "undefined") {
             const col = collectFilteredDifficultExercises(index, {
-                difficultTaskTag: options.difficultTaskTag || "schwer",
+                difficultTaskTag: options.difficultTaskTag || "difficult",
                 tagFilters: options.tagFilters || [],
                 linkFilters: options.linkFilters || [],
                 filterLinksOnSubtaskLevel: Boolean(options.filterLinksOnSubtaskLevel),
@@ -1498,11 +1498,11 @@ function findDifficultExercises(tp, options = {}) {
                 const file = await generateDifficultExercisesNote(app, tp, col.matchedNotes, {
                     templatePath: options.templatePath || "",
                     targetFolder: options.targetFolder || "",
-                    noteTitle: options.noteTitle || "Schwere Aufgaben",
+                    noteTitle: options.noteTitle || "Difficult Exercises",
                     useTimestamp: options.useTimestamp !== undefined ? Boolean(options.useTimestamp) : true,
                     filterSummary: buildExerciseFilterSummary({
-                        exerciseNoteTag: options.exerciseNoteTag || "aufgaben",
-                        difficultTaskTag: options.difficultTaskTag || "schwer",
+                        exerciseNoteTag: options.exerciseNoteTag || "exercises",
+                        difficultTaskTag: options.difficultTaskTag || "difficult",
                         linkFilters: options.linkFilters || [],
                         tagFilters: options.tagFilters || [],
                         filterLinksOnSubtaskLevel: Boolean(options.filterLinksOnSubtaskLevel),

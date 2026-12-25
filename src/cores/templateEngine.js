@@ -313,10 +313,10 @@ async function renderTemplateContent(app, templateFile, rawContent, ctx = {}) {
         } catch (err) {
             templaterFailed = true;
             if (typeof console !== "undefined" && console.warn) {
-                console.warn("[Academic Work] Templater-Ausführung fehlgeschlagen, nutze Fallback:", err);
+                console.warn("[Academic Work] Templater execution failed, using fallback:", err);
             }
             if (!silent && typeof Notice !== "undefined") {
-                new Notice("Templater-Fehler im Template – nutze automatischen Fallback.");
+                new Notice("Templater error in template – using automatic fallback.");
             }
         }
     }

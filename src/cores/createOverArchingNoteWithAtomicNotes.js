@@ -8,7 +8,7 @@
  *  - Lets the user define up to which heading level (e.g. H1, H2, H3, ...) new notes should be created.
  *    Sub-headings deeper than the chosen level remain inside their parent note's body (starting at #).
  *  - Lets the user choose how contents in the overarching note should be handled:
- *    1) Default: Delete transferred text and insert the "# Unterthemen" Dataview block.
+ *    1) Default: Delete transferred text and insert the "# Subtopics" Dataview block.
  *    2) Optional: Keep the heading hierarchy and link paragraphs via block references (![[Note#^id]]).
  *
  * Usage:
@@ -16,7 +16,7 @@
  *
  * Options (passed on to createAtomicNotes):
  *   maxLevel (1-6)            - Maximum heading level to turn into atomic notes
- *   useBlockReferences (bool) - Keep content as paragraph references (![[...#^id]]) vs. delete and insert # Unterthemen
+ *   useBlockReferences (bool) - Keep content as paragraph references (![[...#^id]]) vs. delete and insert # Subtopics
  *   templateFile              - Path or TFile of the template to use (skips template prompt)
  *   templateFolder            - Path to folder containing templates (default: "Templates")
  *   specialWords              - Array or comma-separated string of words to use a separate template for
@@ -32,7 +32,7 @@
 function buildUnterthemenBlock() {
     const fence = "```";
     return [
-        "# Unterthemen",
+        "# Subtopics",
         fence + "dataview",
         "LIST FROM !#aufgaben",
         "WHERE contains(up, [[]]) OR contains(parent, [[]])",
@@ -53,7 +53,7 @@ function isNonNoteHeading(title, stopHeadings = []) {
     const clean = title.replace(/^\s*#+\s*/, "").replace(/\[\^[^\]]+\]/g, "").trim().toLowerCase();
     const noNum = clean.replace(/^(\d+[\.\-_)]?)+\s*/, "").trim().toLowerCase();
 
-    const builtInNonNotes = ["quellen", "übungsaufgaben", "uebungsaufgaben", "referenz", "unterthemen"];
+    const builtInNonNotes = ["quellen", "übungsaufgaben", "uebungsaufgaben", "referenz", "unterthemen", "subtopics"];
     if (builtInNonNotes.includes(clean) || builtInNonNotes.includes(noNum)) {
         return true;
     }
@@ -311,7 +311,7 @@ function createOverArchingNoteWithAtomicNotes(tp, options = {}) {
         }
 
         if (typeof createAtomicNotesFunc !== "function") {
-            new Notice("tp.user.createAtomicNotes wurde nicht gefunden.");
+            new Notice("tp.user.createAtomicNotes was not found.");
             return "";
         }
 
@@ -328,7 +328,7 @@ function createOverArchingNoteWithAtomicNotes(tp, options = {}) {
             openFile = findFallbackMarkdownFile(app);
         }
         if (!openFile) {
-            new Notice("Keine geöffnete Markdown-Notiz gefunden!");
+            new Notice("No open Markdown note found!");
             return "";
         }
 
@@ -336,13 +336,13 @@ function createOverArchingNoteWithAtomicNotes(tp, options = {}) {
         let maxLevel = options.maxLevel ?? options.maxHeadingLevel;
         if (maxLevel === undefined && tp.system) {
             const levelChoices = [
-                "Alle Ebenen (# bis ######) [Standard]",
-                "Ebene 1 (#) - Nur H1",
-                "Ebene 2 (##) - Bis H2",
-                "Ebene 3 (###) - Bis H3",
-                "Ebene 4 (####) - Bis H4",
-                "Ebene 5 (#####) - Bis H5",
-                "❌ Vorgang abbrechen"
+                "All levels (# to ######) [Default]",
+                "Level 1 (#) - H1 only",
+                "Level 2 (##) - Up to H2",
+                "Level 3 (###) - Up to H3",
+                "Level 4 (####) - Up to H4",
+                "Level 5 (#####) - Up to H5",
+                "❌ Cancel"
             ];
             const levelValues = [6, 1, 2, 3, 4, 5, "CANCEL"];
 
@@ -350,11 +350,11 @@ function createOverArchingNoteWithAtomicNotes(tp, options = {}) {
                 levelChoices,
                 levelValues,
                 false,
-                "Bis zu welchem Überschriften-Niveau sollen neue Notizen erstellt werden?"
+                "Up to which heading level should new notes be created?"
             );
 
             if (chosen === "CANCEL" || chosen === undefined || chosen === null) {
-                new Notice("Abgebrochen: Vorgang abgebrochen.");
+                new Notice("Cancelled: Operation cancelled.");
                 return "";
             }
             maxLevel = chosen;
@@ -364,9 +364,9 @@ function createOverArchingNoteWithAtomicNotes(tp, options = {}) {
         let useBlockReferences = options.useBlockReferences;
         if (useBlockReferences === undefined && tp.system) {
             const modeChoices = [
-                "Inhalte löschen & '# Unterthemen' (Dataview) einfügen [Standard]",
-                "Inhalte als Paragraphen-Referenzen (![[Notiz#^id]]) beibehalten",
-                "❌ Vorgang abbrechen"
+                "Delete content & insert '# Subtopics' (Dataview) [Default]",
+                "Keep content as paragraph references (![[Note#^id]])",
+                "❌ Cancel"
             ];
             const modeValues = [false, true, "CANCEL"];
 
@@ -374,11 +374,11 @@ function createOverArchingNoteWithAtomicNotes(tp, options = {}) {
                 modeChoices,
                 modeValues,
                 false,
-                "Wie sollen die Inhalte in der ursprünglichen Notiz behandelt werden?"
+                "How should the contents in the original note be handled?"
             );
 
             if (chosenMode === "CANCEL" || chosenMode === undefined || chosenMode === null) {
-                new Notice("Abgebrochen: Vorgang abgebrochen.");
+                new Notice("Cancelled: Operation cancelled.");
                 return "";
             }
             useBlockReferences = chosenMode;
@@ -388,8 +388,8 @@ function createOverArchingNoteWithAtomicNotes(tp, options = {}) {
 
         // Create atomic notes
         // The open note is set as "up" for top-level notes.
-        // "Übungsaufgaben", "Quellen" and "Unterthemen" are not topics and are not split.
-        const stopHeadings = options.stopHeadings || ["Übungsaufgaben", "Quellen", "Referenz", "Unterthemen"];
+        // Stop headings ("Übungsaufgaben", "Quellen", "Unterthemen", "Subtopics", etc.) are not split.
+        const stopHeadings = options.stopHeadings || ["Übungsaufgaben", "Quellen", "Referenz", "Unterthemen", "Subtopics"];
 
         const result = await createAtomicNotesFunc(tp, {
             ...options,
@@ -409,7 +409,7 @@ function createOverArchingNoteWithAtomicNotes(tp, options = {}) {
 
         if (useBlockReferences && result.overarchingContent) {
             let finalContent = result.overarchingContent;
-            const hasUnterthemen = /^\s*#\s+Unterthemen\s*$/m.test(finalContent);
+            const hasUnterthemen = /^\s*#\s+(?:Subtopics|Unterthemen)\s*$/im.test(finalContent);
             if (!hasUnterthemen) {
                 const block = buildUnterthemenBlock();
                 const anchor = finalContent.match(/^\s*#+\s+(\d+[\.\-_)]?\s*)?Übungsaufgaben\s*$/m) ||
@@ -429,13 +429,13 @@ function createOverArchingNoteWithAtomicNotes(tp, options = {}) {
             finalContent = renumberFootnotesInText(finalContent);
 
             await app.vault.modify(openFile, finalContent);
-            new Notice(`✅ ${result.createdCount} atomare Notizen erstellt und Inhalte als Paragraphen-Referenzen verlinkt!`);
+            new Notice(`✅ Created ${result.createdCount} atomic note(s) and linked contents as paragraph references!`);
             return "";
         }
 
         // Fallback if useBlockReferences: false (Default mode: delete transferred content & insert Dataview)
         const content = (await app.vault.read(openFile)).replace(/\r\n?/g, "\n");
-        const hasUnterthemen = /^\s*#\s+Unterthemen\s*$/m.test(content);
+        const hasUnterthemen = /^\s*#\s+(?:Subtopics|Unterthemen)\s*$/im.test(content);
         const block = buildUnterthemenBlock();
         const deleteSourceText = options.deleteSourceText !== false;
 
@@ -513,7 +513,7 @@ function createOverArchingNoteWithAtomicNotes(tp, options = {}) {
             const insert = hasUnterthemen ? "" : block + (after ? "\n" : "");
             newContent = before + insert + after;
         } else if (hasUnterthemen) {
-            new Notice("ℹ️ Abschnitt '# Unterthemen' ist bereits vorhanden.");
+            new Notice("ℹ️ Section '# Subtopics' already exists.");
             return "";
         } else {
             const anchor = content.match(/^\s*#+\s+(\d+[\.\-_)]?\s*)?Übungsaufgaben\s*$/m) ||
@@ -534,8 +534,8 @@ function createOverArchingNoteWithAtomicNotes(tp, options = {}) {
 
         await app.vault.modify(openFile, newContent);
         new Notice(deleteSourceText
-            ? `✅ Text in ${result.createdCount} atomare Notizen überführt und aus der Datei entfernt.`
-            : "✅ Abschnitt '# Unterthemen' hinzugefügt.");
+            ? `✅ Moved text into ${result.createdCount} atomic note(s) and removed it from the file.`
+            : "✅ Added '# Subtopics' section.");
         return "";
     })();
 

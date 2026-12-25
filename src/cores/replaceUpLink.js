@@ -216,13 +216,13 @@ function openChildSelectionModal(obsidianApp, obsidianApi, oldUpFile, candidateF
                 contentEl.style.maxWidth = "640px";
 
                 const titleEl = contentEl.createEl("h2", {
-                    text: `Notizen mit "up: ${oldUpFile.basename}" auswählen`
+                    text: `Select notes with "up: ${oldUpFile.basename}"`
                 });
                 titleEl.style.marginTop = "0";
                 titleEl.style.marginBottom = "6px";
 
                 const subtitleEl = contentEl.createEl("p", {
-                    text: `${candidateFiles.length} Notiz(en) gefunden. Wähle aus, bei welchen die "up"-Verlinkung ersetzt werden soll:`
+                    text: `${candidateFiles.length} note(s) found. Select which ones should have their "up" link replaced:`
                 });
                 subtitleEl.style.color = "var(--text-muted)";
                 subtitleEl.style.marginTop = "0";
@@ -237,14 +237,14 @@ function openChildSelectionModal(obsidianApp, obsidianApi, oldUpFile, candidateF
 
                 const searchInput = toolbarEl.createEl("input", {
                     type: "search",
-                    placeholder: "Notizen filtern...",
+                    placeholder: "Filter notes...",
                     cls: "academic-work-input"
                 });
                 searchInput.style.flex = "1";
                 searchInput.style.minWidth = "180px";
 
-                const selectAllBtn = toolbarEl.createEl("button", { text: "Alle anwählen", cls: "academic-work-btn" });
-                const deselectAllBtn = toolbarEl.createEl("button", { text: "Alle abwählen", cls: "academic-work-btn" });
+                const selectAllBtn = toolbarEl.createEl("button", { text: "Select all", cls: "academic-work-btn" });
+                const deselectAllBtn = toolbarEl.createEl("button", { text: "Deselect all", cls: "academic-work-btn" });
 
                 const listEl = contentEl.createEl("div");
                 listEl.style.maxHeight = "48vh";
@@ -268,9 +268,9 @@ function openChildSelectionModal(obsidianApp, obsidianApi, oldUpFile, candidateF
                 btnGroupEl.style.display = "flex";
                 btnGroupEl.style.gap = "8px";
 
-                const cancelBtn = btnGroupEl.createEl("button", { text: "Abbrechen", cls: "academic-work-btn" });
+                const cancelBtn = btnGroupEl.createEl("button", { text: "Cancel", cls: "academic-work-btn" });
                 const confirmBtn = btnGroupEl.createEl("button", {
-                    text: "Weiter",
+                    text: "Continue",
                     cls: "academic-work-btn-primary"
                 });
 
@@ -281,8 +281,8 @@ function openChildSelectionModal(obsidianApp, obsidianApi, oldUpFile, candidateF
 
                 const updateStatus = () => {
                     const count = this.selectedPaths.size;
-                    setTxt(countEl, `${count} von ${candidateFiles.length} ausgewählt`);
-                    setTxt(confirmBtn, `Weiter (${count})`);
+                    setTxt(countEl, `${count} of ${candidateFiles.length} selected`);
+                    setTxt(confirmBtn, `Continue (${count})`);
                     confirmBtn.disabled = count === 0;
                 };
 
@@ -299,7 +299,7 @@ function openChildSelectionModal(obsidianApp, obsidianApi, oldUpFile, candidateF
                         : candidateFiles;
 
                     if (filtered.length === 0) {
-                        const emptyEl = listEl.createEl("div", { text: "Keine passenden Notizen zum Filter." });
+                        const emptyEl = listEl.createEl("div", { text: "No notes match the filter." });
                         emptyEl.style.padding = "12px";
                         emptyEl.style.color = "var(--text-muted)";
                         emptyEl.style.textAlign = "center";
@@ -448,14 +448,14 @@ function replaceUpLink(tp, options = {}) {
     const promise = (async () => {
         const obsidianApp = options.app || tp?.app || (typeof app !== "undefined" ? app : null) || (typeof window !== "undefined" ? window.app : null);
         if (!obsidianApp || !obsidianApp.vault) {
-            showNotice("Fehler: Obsidian App/Vault nicht verfügbar.", 6000, options.silent);
+            showNotice("Error: Obsidian app/vault not available.", 6000, options.silent);
             return { modifiedFilesCount: 0, selectedCount: 0, updatedFiles: [] };
         }
 
         const { vault, fileManager, metadataCache, workspace } = obsidianApp;
         const allFiles = vault.getMarkdownFiles();
         if (!allFiles || allFiles.length === 0) {
-            showNotice("Keine Markdown-Notizen im Vault gefunden.", 6000, options.silent);
+            showNotice("No Markdown notes found in the vault.", 6000, options.silent);
             return { modifiedFilesCount: 0, selectedCount: 0, updatedFiles: [] };
         }
 
@@ -473,7 +473,7 @@ function replaceUpLink(tp, options = {}) {
             const oldValues = [];
 
             if (activeFile) {
-                oldOptions.push(`Aktuelle Notiz: ${activeFile.basename}`);
+                oldOptions.push(`Current note: ${activeFile.basename}`);
                 oldValues.push(activeFile);
             }
 
@@ -487,12 +487,12 @@ function replaceUpLink(tp, options = {}) {
                 oldOptions,
                 oldValues,
                 false,
-                "Bisherige 'up'-Notiz auswählen (alte übergeordnete Notiz)"
+                "Select current 'up' note (old parent note)"
             );
         }
 
         if (!oldUpFile) {
-            showNotice("Abgebrochen: Keine Ausgangs-Notiz ausgewählt.", 4000, options.silent);
+            showNotice("Cancelled: No source note selected.", 4000, options.silent);
             return { modifiedFilesCount: 0, selectedCount: 0, updatedFiles: [] };
         }
 
@@ -503,7 +503,7 @@ function replaceUpLink(tp, options = {}) {
         const matchingFiles = findNotesWithUpReference(allFiles, oldUpFile, metadataCache, upFields);
         if (matchingFiles.length === 0) {
             showNotice(
-                `Keine Notizen gefunden, die "${oldUpFile.basename}" als 'up' eingetragen haben.`,
+                `No notes found referencing "${oldUpFile.basename}" in 'up'.`,
                 6000,
                 options.silent
             );
@@ -548,8 +548,8 @@ function replaceUpLink(tp, options = {}) {
                     if (remaining.length === 0) break;
 
                     const sugOpts = [
-                        `Fertig (${selectedChildFiles.length} gewählt)`,
-                        ...(selectedChildFiles.length === 0 ? [`Alle ${matchingFiles.length} gefundenen Notizen auswählen`] : []),
+                        `Done (${selectedChildFiles.length} selected)`,
+                        ...(selectedChildFiles.length === 0 ? [`Select all ${matchingFiles.length} matching notes`] : []),
                         ...remaining.map(f => f.basename)
                     ];
                     const sugVals = [
@@ -562,7 +562,7 @@ function replaceUpLink(tp, options = {}) {
                         sugOpts,
                         sugVals,
                         false,
-                        `Betroffene Notizen auswählen (${selectedChildFiles.length}/${matchingFiles.length})`
+                        `Select affected notes (${selectedChildFiles.length}/${matchingFiles.length})`
                     );
 
                     if (choice === undefined || choice === null) {
@@ -582,7 +582,7 @@ function replaceUpLink(tp, options = {}) {
         }
 
         if (!selectedChildFiles || selectedChildFiles.length === 0) {
-            showNotice("Abgebrochen: Keine Notizen zur Aktualisierung ausgewählt.", 4000, options.silent);
+            showNotice("Cancelled: No notes selected to update.", 4000, options.silent);
             return { modifiedFilesCount: 0, selectedCount: 0, updatedFiles: [] };
         }
 
@@ -596,17 +596,17 @@ function replaceUpLink(tp, options = {}) {
                 candidateTargets.map(f => f.basename),
                 candidateTargets,
                 false,
-                `Neue 'up'-Notiz wählen (ersetzt "${oldUpFile.basename}" in ${selectedChildFiles.length} Notiz(en))`
+                `Select new 'up' note (replaces "${oldUpFile.basename}" in ${selectedChildFiles.length} note(s))`
             );
         }
 
         if (!newUpFile) {
-            showNotice("Abgebrochen: Keine neue 'up'-Notiz ausgewählt.", 4000, options.silent);
+            showNotice("Cancelled: No new 'up' note selected.", 4000, options.silent);
             return { modifiedFilesCount: 0, selectedCount: selectedChildFiles.length, updatedFiles: [] };
         }
 
         if (newUpFile.path === oldUpFile.path) {
-            showNotice("Alte und neue 'up'-Notiz sind identisch. Keine Änderung nötig.", 5000, options.silent);
+            showNotice("Old and new 'up' notes are identical. No changes needed.", 5000, options.silent);
             return { modifiedFilesCount: 0, selectedCount: selectedChildFiles.length, updatedFiles: [] };
         }
 
@@ -638,7 +638,7 @@ function replaceUpLink(tp, options = {}) {
                     }
                 });
             } catch (err) {
-                console.error(`[replaceUpLink] Fehler beim Aktualisieren von "${file.path}":`, err);
+                console.error(`[replaceUpLink] Error updating "${file.path}":`, err);
             }
 
             if (fileChanged) {
@@ -653,7 +653,7 @@ function replaceUpLink(tp, options = {}) {
 
         const newWikilink = formatUpWikilink(newUpFile);
         showNotice(
-            `"up"-Verlinkung in ${modifiedFilesCount} von ${selectedChildFiles.length} Notiz(en) ersetzt: "${oldUpFile.basename}" -> ${newWikilink}`,
+            `Replaced "up" link in ${modifiedFilesCount} of ${selectedChildFiles.length} note(s): "${oldUpFile.basename}" -> ${newWikilink}`,
             8000,
             options.silent
         );

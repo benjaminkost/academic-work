@@ -395,10 +395,10 @@ async function promptNewSource(app, tp) {
         displayItems,
         values,
         false,
-        "Datei suchen oder URL / Quelle direkt eingeben...",
+        "Search for a file or enter a URL / source directly...",
         {
             allowCustomInput: true,
-            customInputLabel: (q) => `➕ „${q}“ als Quelle hinzufügen`
+            customInputLabel: (q) => `➕ Add "${q}" as source`
         }
     );
     if (!picked) {
@@ -429,7 +429,7 @@ async function promptNewSource(app, tp) {
 async function insertPdfFootnote(tp, options = {}) {
     const app = (tp && tp.app) || window.app;
     if (!app) {
-        showNotice("❌ Kein Obsidian-App-Kontext verfügbar.");
+        showNotice("❌ No Obsidian app context available.");
         return;
     }
 
@@ -461,7 +461,7 @@ async function insertPdfFootnote(tp, options = {}) {
     }
 
     if (!activeFile && !activeEditor) {
-        showNotice("❌ Keine aktive Notiz geöffnet!");
+        showNotice("❌ No active note open!");
         return;
     }
 
@@ -485,10 +485,10 @@ async function insertPdfFootnote(tp, options = {}) {
     } else {
         const displayNames = [
             ...sources.map((src, idx) => `${idx + 1}. ${src.label}`),
-            "➕ Neue Quelle hinzufügen..."
+            "➕ Add new source..."
         ];
         const values = [...sources, ADD_SOURCE_SENTINEL];
-        const chosen = await tp.system.suggester(displayNames, values, false, "Quelle für Fußnote auswählen:");
+        const chosen = await tp.system.suggester(displayNames, values, false, "Select source for footnote:");
         if (!chosen) {
             // User pressed Esc / cancelled
             return;
@@ -507,8 +507,8 @@ async function insertPdfFootnote(tp, options = {}) {
     let extraInput = null;
     if (tp && tp.system && typeof tp.system.prompt === "function") {
         const promptLabel = selectedSource.type === "pdf"
-            ? `Seite in ${selectedSource.pdfName} (leer für ohne Seite):`
-            : `Seite / Zusatz für "${selectedSource.label}" (optional, Enter zum Überspringen):`;
+            ? `Page in ${selectedSource.pdfName} (leave blank for no page):`
+            : `Page / note for "${selectedSource.label}" (optional, press Enter to skip):`;
         extraInput = await tp.system.prompt(promptLabel, "", false);
         if (extraInput === null || extraInput === undefined) {
             // User pressed Esc / cancelled
@@ -532,7 +532,7 @@ async function insertPdfFootnote(tp, options = {}) {
     } else if (trimmedExtra) {
         const cleanPage = cleanPageInput(trimmedExtra);
         if (cleanPage && /^[0-9]+(?:\s*[-–]\s*[0-9]+)?$/.test(cleanPage)) {
-            footnoteBody = `${selectedSource.raw}, S. ${cleanPage}`;
+            footnoteBody = `${selectedSource.raw}, p. ${cleanPage}`;
         } else {
             footnoteBody = `${selectedSource.raw} (${trimmedExtra})`;
         }
@@ -588,7 +588,7 @@ async function insertPdfFootnote(tp, options = {}) {
         await app.vault.modify(activeFile, newContent);
     }
 
-    showNotice(`Fußnote [^${nextNum}] zu '${footnoteBody}' eingefügt.`);
+    showNotice(`Footnote [^${nextNum}] added for '${footnoteBody}'.`);
 }
 
 module.exports = insertPdfFootnote;

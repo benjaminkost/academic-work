@@ -34,11 +34,11 @@ const DEFAULT_SETTINGS = {
     siblingFields: ["sibling", "siblings"],
     requiresFields: ["requires"],
     labelField: "aliases",
-    sourcesHeadings: "Quellen, Sources",
-    stopHeadings: "Übungsaufgaben, Quellen, Referenz, Unterthemen",
+    sourcesHeadings: "Sources, Quellen",
+    stopHeadings: "Exercises, Sources, References, Subtopics, Übungsaufgaben, Quellen, Referenz, Unterthemen",
     topicBookExcludedHeadings: "",
-    exerciseNoteTag: "aufgaben",
-    difficultTaskTag: "schwer",
+    exerciseNoteTag: "exercises",
+    difficultTaskTag: "difficult",
     defaultUseTimestamp: true,
     defaultConvertPdfLinksToFootnotes: true,
     showRibbonIcon: true
@@ -224,7 +224,7 @@ class NativeFuzzySuggestModal extends FuzzySuggestModal {
         }
         const label = this.customInputLabel
             ? this.customInputLabel(trimmed)
-            : `➕ „${trimmed}“ hinzufügen`;
+            : `➕ Add "${trimmed}"`;
         const customSuggestion = {
             item: {
                 label,
@@ -287,7 +287,7 @@ class NativeFuzzySuggestModal extends FuzzySuggestModal {
 class NativeTextPromptModal extends Modal {
     constructor(app, label, defaultValue = "", multiline = false) {
         super(app);
-        this.label = label || "Eingabe:";
+        this.label = label || "Input:";
         this.defaultValue = defaultValue || "";
         this.multiline = Boolean(multiline);
         this.resolved = false;
@@ -311,7 +311,7 @@ class NativeTextPromptModal extends Modal {
         const footer = contentEl.createEl("div");
         footer.style.cssText = "display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px;";
 
-        const cancelBtn = footer.createEl("button", { text: "Abbrechen", cls: "academic-work-btn" });
+        const cancelBtn = footer.createEl("button", { text: "Cancel", cls: "academic-work-btn" });
         const okBtn = footer.createEl("button", { text: "OK", cls: "academic-work-btn-primary" });
 
         const submit = () => {
@@ -554,7 +554,7 @@ class AcademicQuestionCalloutsView extends ItemView {
             });
             this.currentPayload = {
                 questions: col.questions,
-                filterSummary: "Alle Callouts",
+                filterSummary: "All callouts",
                 onEditFilters: () => {
                     findQuestionCalloutsMod.openQuestionFilterModal(this.app, tp, vaultIndex, {});
                 },
@@ -562,10 +562,10 @@ class AcademicQuestionCalloutsView extends ItemView {
                     if (!visibleQuestions || visibleQuestions.length === 0) return;
                     await findQuestionCalloutsMod.generateQuestionsNote(this.app, tp, visibleQuestions, {
                         targetFolder: this.plugin.settings.defaultTargetFolder,
-                        noteTitle: "Callout-Sammlung",
+                        noteTitle: "Callout Collection",
                         useTimestamp: this.plugin.settings.defaultUseTimestamp,
                         groupBy: "note",
-                        filterSummary: "Alle Callouts"
+                        filterSummary: "All callouts"
                     });
                 }
             };
@@ -708,15 +708,15 @@ class AcademicQuickBlankNotesModal extends Modal {
         let rawNames = "";
 
         const titleEl = contentEl.createEl("div", {
-            text: "Schnelle Notizerstellung ohne Template"
+            text: "Quick Blank Note Creation"
         });
         titleEl.style.cssText = "font-size: 1.05em; font-weight: 600; margin-bottom: 12px; color: var(--text-normal);";
 
         const metaBox = contentEl.createEl("div", { cls: "academic-work-modal-section" });
-        const folderLbl = metaBox.createEl("label", { text: "Zielordner (leer = Vault-Root):" });
+        const folderLbl = metaBox.createEl("label", { text: "Target folder (empty = vault root):" });
         folderLbl.style.cssText = "font-size: 0.84em; font-weight: 600; display: block; margin-bottom: 4px;";
         const folderInp = metaBox.createEl("input", { type: "text", cls: "academic-work-input" });
-        folderInp.placeholder = "z. B. Notes";
+        folderInp.placeholder = "e.g. Notes";
         folderInp.value = targetFolder;
         folderInp.addEventListener("input", () => { targetFolder = folderInp.value.trim(); });
         attachFolderSuggest(this.app, folderInp, (folder) => { targetFolder = folder; });
@@ -726,15 +726,15 @@ class AcademicQuickBlankNotesModal extends Modal {
         const tsCb = tsLabel.createEl("input", { type: "checkbox" });
         tsCb.checked = useTimestamp;
         tsCb.addEventListener("change", () => { useTimestamp = tsCb.checked; });
-        tsLabel.createSpan({ text: "Zeitstempel-Präfix (YYYYMMDDHHmm - ...)" });
+        tsLabel.createSpan({ text: "Timestamp prefix (YYYYMMDDHHmm - ...)" });
 
         const namesBox = contentEl.createEl("div", { cls: "academic-work-modal-section" });
         const namesLbl = namesBox.createEl("label", {
-            text: "Notiznamen (ein Name pro Zeile oder kommagetrennt):"
+            text: "Note names (one per line or comma-separated):"
         });
         namesLbl.style.cssText = "font-size: 0.84em; font-weight: 600; display: block; margin-bottom: 6px;";
         const ta = namesBox.createEl("textarea", { cls: "academic-work-textarea" });
-        ta.placeholder = "Thema 1\nThema 2\nThema 3";
+        ta.placeholder = "Topic 1\nTopic 2\nTopic 3";
         ta.addEventListener("input", () => { rawNames = ta.value; });
 
         const submit = async () => {
@@ -744,12 +744,12 @@ class AcademicQuickBlankNotesModal extends Modal {
                 useTimestamp
             });
             if (res.createdCount === 0) {
-                new Notice("Bitte mindestens einen neuen Notiznamen eingeben.");
+                new Notice("Please enter at least one new note name.");
                 return;
             }
             this.close();
-            const destInfo = targetFolder ? ` im Ordner "${targetFolder}"` : "";
-            new Notice(`${res.createdCount} Notiz(en)${destInfo} erstellt.`);
+            const destInfo = targetFolder ? ` in "${targetFolder}"` : "";
+            new Notice(`Created ${res.createdCount} note(s)${destInfo}.`);
         };
 
         ta.addEventListener("keydown", (e) => {
@@ -762,10 +762,10 @@ class AcademicQuickBlankNotesModal extends Modal {
         const footer = contentEl.createEl("div");
         footer.style.cssText = "display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px;";
 
-        const cancelBtn = footer.createEl("button", { text: "Abbrechen", cls: "academic-work-btn" });
+        const cancelBtn = footer.createEl("button", { text: "Cancel", cls: "academic-work-btn" });
         cancelBtn.addEventListener("click", () => this.close());
 
-        const createBtn = footer.createEl("button", { text: "Notizen erstellen", cls: "academic-work-btn-primary" });
+        const createBtn = footer.createEl("button", { text: "Create notes", cls: "academic-work-btn-primary" });
         createBtn.addEventListener("click", submit);
 
         setTimeout(() => {
@@ -811,21 +811,21 @@ class AcademicBatchCreateModal extends Modal {
         let addCodeTag = false;
 
         let rawNamesList = "";
-        let numberPattern = "Aufgabe {n}";
+        let numberPattern = "Exercise {n}";
         let startNumStr = "1";
         let endNumStr = "5";
 
         const headerRow = contentEl.createEl("div");
         headerRow.style.cssText = "display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; gap: 10px; flex-wrap: wrap;";
 
-        const titleEl = headerRow.createEl("div", { text: "Batch-Erstellung mit Template" });
+        const titleEl = headerRow.createEl("div", { text: "Batch Creation with Template" });
         titleEl.style.cssText = "font-size: 1.05em; font-weight: 600; color: var(--text-normal);";
 
         const tabWrap = headerRow.createEl("div");
         tabWrap.style.cssText = "display: flex; gap: 6px;";
 
-        const btnModeList = tabWrap.createEl("button", { text: "Namensliste", cls: "academic-work-btn" });
-        const btnModeNum = tabWrap.createEl("button", { text: "Nummerierte Serie", cls: "academic-work-btn" });
+        const btnModeList = tabWrap.createEl("button", { text: "Name list", cls: "academic-work-btn" });
+        const btnModeNum = tabWrap.createEl("button", { text: "Numbered series", cls: "academic-work-btn" });
 
         // Template & Metadata Card
         const metaBox = contentEl.createEl("div", { cls: "academic-work-modal-section" });
@@ -836,7 +836,7 @@ class AcademicBatchCreateModal extends Modal {
         const tplLbl = tplCol.createEl("label", { text: "Template:" });
         tplLbl.style.cssText = "font-size: 0.84em; font-weight: 600; display: block; margin-bottom: 4px;";
         const tplItems = [
-            { label: "-- Ohne Template (leere Notiz) --", path: "__NONE__" },
+            { label: "-- No template (blank note) --", path: "__NONE__" },
             ...templates.map(t => ({
                 label: templateFolder && t.path.startsWith(templateFolder + "/")
                     ? t.path.slice(templateFolder.length + 1).replace(/\.md$/i, "")
@@ -846,7 +846,7 @@ class AcademicBatchCreateModal extends Modal {
         ];
         const initialTpl = tplItems.find(it => it.path === selectedTemplatePath);
         const tplInp = tplCol.createEl("input", { type: "text", cls: "academic-work-input" });
-        tplInp.placeholder = "Template suchen... (leer = leere Notiz)";
+        tplInp.placeholder = "Search template... (empty = blank note)";
         tplInp.value = initialTpl && initialTpl.path !== "__NONE__" ? initialTpl.label : "";
         tplInp.addEventListener("input", () => {
             const q = tplInp.value.trim().toLowerCase();
@@ -863,10 +863,10 @@ class AcademicBatchCreateModal extends Modal {
 
         // Target Folder
         const folderCol = grid.createEl("div");
-        const folderLbl = folderCol.createEl("label", { text: "Zielordner (leer = Vault-Root):" });
+        const folderLbl = folderCol.createEl("label", { text: "Target folder (empty = vault root):" });
         folderLbl.style.cssText = "font-size: 0.84em; font-weight: 600; display: block; margin-bottom: 4px;";
         const folderInp = folderCol.createEl("input", { type: "text", cls: "academic-work-input" });
-        folderInp.placeholder = "z. B. Notes";
+        folderInp.placeholder = "e.g. Notes";
         folderInp.value = targetFolder;
         folderInp.addEventListener("input", () => { targetFolder = folderInp.value.trim(); });
         attachFolderSuggest(this.app, folderInp, (folder) => { targetFolder = folder; });
@@ -874,10 +874,10 @@ class AcademicBatchCreateModal extends Modal {
         // Parent topic (up:)
         const upRow = metaBox.createEl("div");
         upRow.style.cssText = "margin-top: 8px;";
-        const upLbl = upRow.createEl("label", { text: "Oberthema (up:) — optional:" });
+        const upLbl = upRow.createEl("label", { text: "Parent topic (up:) — optional:" });
         upLbl.style.cssText = "font-size: 0.84em; font-weight: 600; display: block; margin-bottom: 4px;";
         const upInp = upRow.createEl("input", { type: "text", cls: "academic-work-input" });
-        upInp.placeholder = "Name der übergeordneten Notiz (optional)...";
+        upInp.placeholder = "Name of parent note (optional)...";
         upInp.setAttribute("list", "academic-work-up-notes-dl");
         upInp.addEventListener("input", () => { upNoteName = upInp.value.trim(); });
 
@@ -897,14 +897,14 @@ class AcademicBatchCreateModal extends Modal {
         const tsCb = tsLabel.createEl("input", { type: "checkbox" });
         tsCb.checked = useTimestamp;
         tsCb.addEventListener("change", () => { useTimestamp = tsCb.checked; });
-        tsLabel.createSpan({ text: "Zeitstempel-Präfix (YYYYMMDDHHmm - ...)" });
+        tsLabel.createSpan({ text: "Timestamp prefix (YYYYMMDDHHmm - ...)" });
 
         const tagLabel = cbRow.createEl("label");
         tagLabel.style.cssText = "display: inline-flex; align-items: center; gap: 5px; cursor: pointer;";
         const tagCb = tagLabel.createEl("input", { type: "checkbox" });
         tagCb.checked = addCodeTag;
         tagCb.addEventListener("change", () => { addCodeTag = tagCb.checked; });
-        tagLabel.createSpan({ text: "#addedByCode Tag hinzufügen" });
+        tagLabel.createSpan({ text: "Add #addedByCode tag" });
 
         // Dynamic Mode Container
         const modeBox = contentEl.createEl("div", { cls: "academic-work-modal-section" });
@@ -917,16 +917,16 @@ class AcademicBatchCreateModal extends Modal {
 
             if (isList) {
                 const lbl = modeBox.createEl("label", {
-                    text: "Notiznamen (ein Name pro Zeile oder kommagetrennt):"
+                    text: "Note names (one per line or comma-separated):"
                 });
                 lbl.style.cssText = "font-size: 0.84em; font-weight: 600; display: block; margin-bottom: 6px;";
                 const ta = modeBox.createEl("textarea", { cls: "academic-work-textarea" });
-                ta.placeholder = "Thema 1\nThema 2\nThema 3";
+                ta.placeholder = "Topic 1\nTopic 2\nTopic 3";
                 ta.value = rawNamesList;
                 ta.addEventListener("input", () => { rawNamesList = ta.value; });
             } else {
                 const lbl = modeBox.createEl("label", {
-                    text: "Namensmuster (z. B. 'Aufgabe {n}', 'Übungsblatt {0n}', 'Name {fortlaufende Nummer}'):"
+                    text: "Naming pattern (e.g. 'Exercise {n}', 'Sheet {0n}'):"
                 });
                 lbl.style.cssText = "font-size: 0.84em; font-weight: 600; display: block; margin-bottom: 6px;";
                 const patInp = modeBox.createEl("input", { type: "text", cls: "academic-work-input" });
@@ -937,14 +937,14 @@ class AcademicBatchCreateModal extends Modal {
                 numGrid.style.marginTop = "8px";
 
                 const sCol = numGrid.createEl("div");
-                const sLbl = sCol.createEl("label", { text: "Startnummer:" });
+                const sLbl = sCol.createEl("label", { text: "Start number:" });
                 sLbl.style.cssText = "font-size: 0.82em; font-weight: 600; display: block; margin-bottom: 4px;";
                 const sInp = sCol.createEl("input", { type: "text", cls: "academic-work-input" });
                 sInp.value = startNumStr;
                 sInp.addEventListener("input", () => { startNumStr = sInp.value; });
 
                 const eCol = numGrid.createEl("div");
-                const eLbl = eCol.createEl("label", { text: "Endnummer:" });
+                const eLbl = eCol.createEl("label", { text: "End number:" });
                 eLbl.style.cssText = "font-size: 0.82em; font-weight: 600; display: block; margin-bottom: 4px;";
                 const eInp = eCol.createEl("input", { type: "text", cls: "academic-work-input" });
                 eInp.value = endNumStr;
@@ -971,13 +971,13 @@ class AcademicBatchCreateModal extends Modal {
         const footer = contentEl.createEl("div");
         footer.style.cssText = "display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px;";
 
-        const cancelBtn = footer.createEl("button", { text: "Abbrechen", cls: "academic-work-btn" });
+        const cancelBtn = footer.createEl("button", { text: "Cancel", cls: "academic-work-btn" });
         cancelBtn.addEventListener("click", () => this.close());
 
-        const createBtn = footer.createEl("button", { text: "Notizen erstellen", cls: "academic-work-btn-primary" });
+        const createBtn = footer.createEl("button", { text: "Create notes", cls: "academic-work-btn-primary" });
         createBtn.addEventListener("click", async () => {
             if (!selectedTemplatePath) {
-                new Notice("Bitte ein Template auswählen.");
+                new Notice("Please select a template.");
                 return;
             }
 
@@ -1004,7 +1004,7 @@ class AcademicBatchCreateModal extends Modal {
                 .filter(Boolean);
 
             if (names.length === 0) {
-                new Notice("Bitte mindestens einen Notiznamen eingeben.");
+                new Notice("Please enter at least one note name.");
                 return;
             }
 
@@ -1013,7 +1013,7 @@ class AcademicBatchCreateModal extends Modal {
             if (!isBlank) {
                 const tplFile = this.app.vault.getAbstractFileByPath(selectedTemplatePath);
                 if (!tplFile) {
-                    new Notice(`Template nicht gefunden: ${selectedTemplatePath}`);
+                    new Notice(`Template not found: ${selectedTemplatePath}`);
                     return;
                 }
                 tplContent = await this.app.vault.read(tplFile);
@@ -1081,7 +1081,7 @@ class AcademicBatchCreateModal extends Modal {
             }
 
             this.close();
-            new Notice(`${createdCount} Notizen erstellt.`);
+            new Notice(`Created ${createdCount} note(s).`);
         });
     }
 
@@ -1104,11 +1104,11 @@ class AcademicWorkSettingTab extends PluginSettingTab {
         const { containerEl } = this;
         containerEl.empty();
 
-        containerEl.createEl("h2", { text: "Academic Work — Einstellungen" });
+        containerEl.createEl("h2", { text: "Academic Work — Settings" });
 
         new Setting(containerEl)
-            .setName("Template-Ordner")
-            .setDesc("Relativer Pfad im Vault zu deinen Notiz-Templates (leer = automatische Erkennung aus Templater/Obsidian).")
+            .setName("Template folder")
+            .setDesc("Relative path in the vault to your note templates (empty = auto-detect from Templater or Obsidian Templates).")
             .addText(text => {
                 text
                     .setPlaceholder("Templates")
@@ -1124,11 +1124,11 @@ class AcademicWorkSettingTab extends PluginSettingTab {
             });
 
         new Setting(containerEl)
-            .setName("Standard-Zielordner für neue Notizen")
-            .setDesc("Leer lassen für Vault-Root oder Ordnerpfad auswählen.")
+            .setName("Default target folder for new notes")
+            .setDesc("Leave empty for the vault root or choose a folder path.")
             .addText(text => {
                 text
-                    .setPlaceholder("Leer = Vault-Root")
+                    .setPlaceholder("Empty = vault root")
                     .setValue(this.plugin.settings.defaultTargetFolder)
                     .onChange(async (value) => {
                         this.plugin.settings.defaultTargetFolder = value.trim();
@@ -1141,8 +1141,8 @@ class AcademicWorkSettingTab extends PluginSettingTab {
             });
 
         new Setting(containerEl)
-            .setName("Zeitstempel-Präfix standardmäßig aktivieren")
-            .setDesc("Fügt neuen Notizen standardmäßig YYYYMMDDHHmm - vor dem Namen hinzu.")
+            .setName("Enable timestamp prefix by default")
+            .setDesc("Prepends YYYYMMDDHHmm - before new note names by default.")
             .addToggle(toggle => toggle
                 .setValue(this.plugin.settings.defaultUseTimestamp)
                 .onChange(async (value) => {
@@ -1151,10 +1151,10 @@ class AcademicWorkSettingTab extends PluginSettingTab {
                 }));
 
         new Setting(containerEl)
-            .setName("Nicht-Themen-Überschriften beim Aufteilen ignorieren")
-            .setDesc("Kommagetrennte Liste von Überschriften, die beim Aufteilen in atomare Notizen nicht als eigene Notiz ausgelagert werden.")
+            .setName("Ignored non-topic headings when splitting")
+            .setDesc("Comma-separated list of headings that will not be extracted into separate notes when splitting into atomic notes.")
             .addText(text => text
-                .setPlaceholder("Übungsaufgaben, Quellen, Referenz, Unterthemen")
+                .setPlaceholder("Exercises, Sources, References, Subtopics")
                 .setValue(this.plugin.settings.stopHeadings)
                 .onChange(async (value) => {
                     this.plugin.settings.stopHeadings = value;
@@ -1162,10 +1162,10 @@ class AcademicWorkSettingTab extends PluginSettingTab {
                 }));
 
         new Setting(containerEl)
-            .setName("Ausgeschlossene Überschriften im Themenbuch")
-            .setDesc("Kommagetrennte Liste von Überschriften, deren Abschnitte (inkl. Unterabschnitte) beim Erstellen einer Themen-Übersichtsnotiz (Buch-Ansicht) ausgelassen werden.")
+            .setName("Excluded headings in topic book")
+            .setDesc("Comma-separated list of headings whose sections (including sub-sections) are omitted when generating a topic overview note (book view).")
             .addText(text => text
-                .setPlaceholder("z. B. Übungsaufgaben, Referenz, Aufgaben")
+                .setPlaceholder("e.g. Exercises, References, Tasks")
                 .setValue(this.plugin.settings.topicBookExcludedHeadings || "")
                 .onChange(async (value) => {
                     this.plugin.settings.topicBookExcludedHeadings = value;
@@ -1173,34 +1173,34 @@ class AcademicWorkSettingTab extends PluginSettingTab {
                 }));
 
         new Setting(containerEl)
-            .setName("Aufgaben-Notiz-Tag")
-            .setDesc("Standard-Tag, mit dem Aufgaben-Notizen für die Auswertung schwerer Teilaufgaben identifiziert werden (Standard: aufgaben).")
+            .setName("Exercise note tag")
+            .setDesc("Default tag used to identify exercise notes when filtering difficult sub-tasks (default: exercises).")
             .addText(text => text
-                .setPlaceholder("aufgaben")
+                .setPlaceholder("exercises")
                 .setValue(this.plugin.settings.exerciseNoteTag)
                 .onChange(async (value) => {
-                    this.plugin.settings.exerciseNoteTag = value.trim().replace(/^#+/, "") || "aufgaben";
+                    this.plugin.settings.exerciseNoteTag = value.trim().replace(/^#+/, "") || "exercises";
                     await this.plugin.saveSettings();
                 }));
 
         new Setting(containerEl)
-            .setName("Markierungs-Tag für schwere Teilaufgaben")
-            .setDesc("Standard-Tag innerhalb von Aufgaben-Notizen, nach dem gefiltert wird (Standard: schwer).")
+            .setName("Difficult sub-task marker tag")
+            .setDesc("Default tag inside exercise notes to filter by (default: difficult).")
             .addText(text => text
-                .setPlaceholder("schwer")
+                .setPlaceholder("difficult")
                 .setValue(this.plugin.settings.difficultTaskTag)
                 .onChange(async (value) => {
-                    this.plugin.settings.difficultTaskTag = value.trim().replace(/^#+/, "") || "schwer";
+                    this.plugin.settings.difficultTaskTag = value.trim().replace(/^#+/, "") || "difficult";
                     await this.plugin.saveSettings();
                 }));
 
-        // -------------------- Frontmatter-Felder --------------------
-        const fmHeading = new Setting(containerEl).setName("Frontmatter-Felder");
+        // -------------------- Frontmatter fields --------------------
+        const fmHeading = new Setting(containerEl).setName("Frontmatter fields");
         if (typeof fmHeading.setHeading === "function") fmHeading.setHeading();
 
         new Setting(containerEl)
-            .setName("Eltern-Felder (up)")
-            .setDesc("Kommagetrennte YAML-Keys für übergeordnete Notizen (der erste Key wird beim Erstellen neuer Notizen geschrieben).")
+            .setName("Parent fields")
+            .setDesc("Comma-separated YAML keys pointing upward to parent notes (the first key is used when creating new notes).")
             .addText(text => text
                 .setPlaceholder("up, parent, parents")
                 .setValue((this.plugin.settings.upFields || DEFAULT_SETTINGS.upFields).join(", "))
@@ -1212,8 +1212,8 @@ class AcademicWorkSettingTab extends PluginSettingTab {
                 }));
 
         new Setting(containerEl)
-            .setName("Kind-Felder (down)")
-            .setDesc("Kommagetrennte YAML-Keys für untergeordnete Notizen.")
+            .setName("Child fields")
+            .setDesc("Comma-separated YAML keys pointing downward to child notes.")
             .addText(text => text
                 .setPlaceholder("down, child, childs")
                 .setValue((this.plugin.settings.downFields || DEFAULT_SETTINGS.downFields).join(", "))
@@ -1224,8 +1224,8 @@ class AcademicWorkSettingTab extends PluginSettingTab {
                 }));
 
         new Setting(containerEl)
-            .setName("Geschwister-Felder (siblings)")
-            .setDesc("Kommagetrennte YAML-Keys für Geschwister-Notizen.")
+            .setName("Sibling fields")
+            .setDesc("Comma-separated YAML keys for sibling notes.")
             .addText(text => text
                 .setPlaceholder("sibling, siblings")
                 .setValue((this.plugin.settings.siblingFields || DEFAULT_SETTINGS.siblingFields).join(", "))
@@ -1236,8 +1236,8 @@ class AcademicWorkSettingTab extends PluginSettingTab {
                 }));
 
         new Setting(containerEl)
-            .setName("Voraussetzungs-Felder (requires)")
-            .setDesc("Kommagetrennte YAML-Keys für vorausgesetzte Notizen (z. B. im Grundlagen-Kapitel des Themenbuchs).")
+            .setName("Requires fields")
+            .setDesc("Comma-separated YAML keys for prerequisite notes (used in the Topic Book prerequisites chapter).")
             .addText(text => text
                 .setPlaceholder("requires")
                 .setValue((this.plugin.settings.requiresFields || DEFAULT_SETTINGS.requiresFields).join(", "))
@@ -1248,8 +1248,8 @@ class AcademicWorkSettingTab extends PluginSettingTab {
                 }));
 
         new Setting(containerEl)
-            .setName("Label- / Alias-Feld")
-            .setDesc("Frontmatter-Property für Anzeigenamen / Aliases (Standard: aliases).")
+            .setName("Label field")
+            .setDesc("Frontmatter property used for display names / aliases (default: aliases).")
             .addText(text => text
                 .setPlaceholder("aliases")
                 .setValue(this.plugin.settings.labelField !== undefined ? this.plugin.settings.labelField : DEFAULT_SETTINGS.labelField)
@@ -1299,7 +1299,7 @@ class AcademicWorkPlugin extends Plugin {
 
         // Optional Ribbon Icon for Callouts
         if (this.settings.showRibbonIcon && typeof this.addRibbonIcon === "function") {
-            this.addRibbonIcon("help-circle", "Academic Work: Callouts suchen & filtern", () => {
+            this.addRibbonIcon("help-circle", "Academic Work: Search & filter callouts", () => {
                 this.openQuestionCalloutsModal();
             });
         }
@@ -1307,7 +1307,7 @@ class AcademicWorkPlugin extends Plugin {
         // 1. Find & filter callouts (Modal -> Sidebar or Note)
         this.addCommand({
             id: "find-question-callouts",
-            name: "Callouts suchen & filtern (Sidebar oder Note generieren)",
+            name: "Search & filter callouts (sidebar or generate note)",
             callback: () => {
                 this.openQuestionCalloutsModal();
             }
@@ -1316,7 +1316,7 @@ class AcademicWorkPlugin extends Plugin {
         // 2. Directly open callouts in Right Sidebar
         this.addCommand({
             id: "open-question-callouts-sidebar",
-            name: "Callouts direkt in der rechten Sidebar öffnen",
+            name: "Open callouts in right sidebar",
             callback: async () => {
                 await this.activateQuestionSidebarView();
             }
@@ -1325,7 +1325,7 @@ class AcademicWorkPlugin extends Plugin {
         // 3. Insert source / PDF footnote (with standard footnote fallback)
         this.addCommand({
             id: "insert-pdf-footnote",
-            name: "Quellen- / PDF-Fußnote einfügen (mit Standard-Fußnoten-Fallback)",
+            name: "Insert source / PDF footnote (with standard footnote fallback)",
             callback: async () => {
                 const tp = createNativeTpAdapter(this.app, this);
                 await insertPdfFootnoteMod(tp);
@@ -1335,7 +1335,7 @@ class AcademicWorkPlugin extends Plugin {
         // 4. Split into Atomic Notes (standard)
         this.addCommand({
             id: "create-atomic-notes",
-            name: "Atomare Notizen aus Überschriften erstellen",
+            name: "Split headings into atomic notes",
             callback: async () => {
                 const tp = createNativeTpAdapter(this.app, this);
                 const stopHeadings = this.getStopHeadingsList();
@@ -1351,7 +1351,7 @@ class AcademicWorkPlugin extends Plugin {
         // 5. Keep Overarching Note & Split Sub-Notes
         this.addCommand({
             id: "create-overarching-atomic-notes",
-            name: "Oberthema-Notiz behalten & Unter-Notizen abspalten",
+            name: "Keep overarching topic note & split sub-notes",
             callback: async () => {
                 const tp = createNativeTpAdapter(this.app, this);
                 const stopHeadings = this.getStopHeadingsList();
@@ -1367,7 +1367,7 @@ class AcademicWorkPlugin extends Plugin {
         // 6. Batch-Create Notes from Template (Name List)
         this.addCommand({
             id: "bulk-create-notes-with-template",
-            name: "Batch-Erstellung mit Template (Namensliste)",
+            name: "Batch create notes with template (name list)",
             callback: () => {
                 new AcademicBatchCreateModal(this.app, this, "list").open();
             }
@@ -1376,7 +1376,7 @@ class AcademicWorkPlugin extends Plugin {
         // 7. Batch-Create Notes from Template (Numbered Series)
         this.addCommand({
             id: "create-numbered-notes-with-template",
-            name: "Batch-Erstellung mit Template (Nummerierte Notiz-Serie)",
+            name: "Batch create notes with template (numbered series)",
             callback: () => {
                 new AcademicBatchCreateModal(this.app, this, "numbered").open();
             }
@@ -1385,7 +1385,7 @@ class AcademicWorkPlugin extends Plugin {
         // 8. Quick Blank Note Creation without Template (replaces bulk-note-creation)
         this.addCommand({
             id: "bulk-create-blank-notes",
-            name: "Schnelle Notizerstellung ohne Template (Namensliste)",
+            name: "Quick blank note creation (name list)",
             callback: () => {
                 new AcademicQuickBlankNotesModal(this.app, this).open();
             }
@@ -1394,7 +1394,7 @@ class AcademicWorkPlugin extends Plugin {
         // 9. Move Referenced or Tagged Notes to Folder (replaces move-all-referenced-notes-to-folder)
         this.addCommand({
             id: "move-notes-containing-metadata",
-            name: "Referenzierende oder getaggte Notizen in Ordner verschieben",
+            name: "Move referenced or tagged notes to folder",
             callback: async () => {
                 const tp = createNativeTpAdapter(this.app, this);
                 await moveNotesContainingMetadataMod(tp);
@@ -1404,7 +1404,7 @@ class AcademicWorkPlugin extends Plugin {
         // 9b. Copy Referenced or Tagged Notes to Export Folder (incl. optional recursion & attachments)
         this.addCommand({
             id: "copy-notes-containing-metadata",
-            name: "Referenzierende oder getaggte Notizen kopieren (Export-Ordner)",
+            name: "Copy referenced or tagged notes (export folder)",
             callback: async () => {
                 const tp = createNativeTpAdapter(this.app, this);
                 await moveNotesContainingMetadataMod.copyNotesContainingMetadata(tp);
@@ -1414,7 +1414,7 @@ class AcademicWorkPlugin extends Plugin {
         // 10. Create Topic Book / Hierarchical Overview Note (id kept backward-compatible)
         this.addCommand({
             id: "create-pdf-from-topics",
-            name: "Themen-Übersichtsnotiz (Buch-Ansicht) erstellen",
+            name: "Create topic overview note (book view)",
             callback: async () => {
                 const tp = createNativeTpAdapter(this.app, this);
                 await createPdfFromTopicsMod(tp, {
@@ -1428,7 +1428,7 @@ class AcademicWorkPlugin extends Plugin {
         // 11. Replace 'up' Link in Child Notes (replaces replace-up-link)
         this.addCommand({
             id: "replace-up-link",
-            name: "'up'-Verlinkung in Kind-Notizen ersetzen",
+            name: "Replace 'up' link in child notes",
             callback: async () => {
                 const tp = createNativeTpAdapter(this.app, this);
                 await replaceUpLinkMod(tp, {
@@ -1440,7 +1440,7 @@ class AcademicWorkPlugin extends Plugin {
         // 12. Find Difficult Exercises across #aufgaben notes & generate summary note
         this.addCommand({
             id: "find-difficult-exercises",
-            name: "Schwere Teilaufgaben (#aufgaben / #schwer) filtern & als Note generieren",
+            name: "Filter difficult exercises & generate summary note",
             callback: async () => {
                 const tp = createNativeTpAdapter(this.app, this);
                 await findDifficultExercisesMod(tp, {

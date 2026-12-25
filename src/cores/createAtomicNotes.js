@@ -468,7 +468,7 @@ function insertContentBeforeStopSections(preExistingBody, newBody) {
 function buildUnterthemenBlock() {
     const fence = "```";
     return [
-        "# Unterthemen",
+        "# Subtopics",
         fence + "dataview",
         "LIST FROM !#aufgaben",
         "WHERE contains(up, [[]]) OR contains(parent, [[]])",
@@ -837,7 +837,7 @@ async function chooseContentHeading(tp, options, templateStart, templateEnd) {
     }
     // Pure structural headings are not a target for the text -> do not offer them for selection.
     // If none remain, no prompt is shown.
-    const ignoredHeadings = (options.ignoredHeadings || ["Quellen", "Source", "Übungsaufgaben", "Unterthemen"])
+    const ignoredHeadings = (options.ignoredHeadings || ["Sources", "Source", "Exercises", "Subtopics", "Quellen", "Übungsaufgaben", "Unterthemen"])
         .map(h => h.toLowerCase());
     const selectable = headings.filter(h => !ignoredHeadings.includes(h.title.toLowerCase()));
     if (selectable.length === 0) {
@@ -848,9 +848,9 @@ async function chooseContentHeading(tp, options, templateStart, templateEnd) {
     if (options.contentHeading) {
         chosen = selectable.find(h => h.title === options.contentHeading) || null;
     } else if (tp && tp.system) {
-        const labels = ["(Direkt nach den Metadaten)", "Vorgang abbrechen", ...selectable.map(h => h.label)];
+        const labels = ["(Directly after metadata)", "Cancel", ...selectable.map(h => h.label)];
         const values = ["AFTER_METADATA", "CANCEL", ...selectable];
-        chosen = await tp.system.suggester(labels, values, false, "Unter welcher Überschrift soll der Text eingefügt werden?");
+        chosen = await tp.system.suggester(labels, values, false, "Under which heading should the text be inserted?");
         if (chosen === "CANCEL" || chosen === undefined || chosen === null) {
             return { cancelled: true };
         }
@@ -938,9 +938,9 @@ async function resolveTemplate(app, tp, options) {
                 }
                 return rel;
             });
-            const choices = ["(Kein Template / Standard)", "Vorgang abbrechen", ...displayNames];
+            const choices = ["(No template / Default)", "Cancel", ...displayNames];
             const values = ["DEFAULT", "CANCEL", ...templateFiles];
-            const promptTitle = options.promptTitle || "Welches Template möchtest du nutzen?";
+            const promptTitle = options.promptTitle || "Which template would you like to use?";
             const chosen = await tp.system.suggester(choices, values, false, promptTitle);
             if (chosen === "CANCEL" || chosen === undefined || chosen === null) {
                 return { cancelled: true };
@@ -1001,7 +1001,7 @@ async function resolveTemplate(app, tp, options) {
     // Fallback: default header
     templateStart = `---\n"created date:": \naliases:\nmytags:\n---\n`;
     templateEnd = "";
-    return { templateStart, templateEnd, templateName: "Standard" };
+    return { templateStart, templateEnd, templateName: "Default" };
 }
 
 function parseWordList(input) {
@@ -1035,7 +1035,7 @@ function getTemplateForTitle(title, cleanTitle, defaultTmpl, specialTemplates = 
                 templateFile: st.templateFile || null,
                 rawTemplateContent: st.rawTemplateContent ?? null,
                 splitConfig: st.splitConfig || null,
-                templateName: st.templateName || "Separates Template"
+                templateName: st.templateName || "Separate Template"
             };
         }
     }
@@ -1877,25 +1877,25 @@ function createAtomicNotes(tp, options = {}) {
 
         if (!sourceFile && tp.system) {
             const allMarkdownFiles = app.vault.getMarkdownFiles();
-            const displayNames = ["Vorgang abbrechen", ...allMarkdownFiles.map(f => f.basename)];
+            const displayNames = ["Cancel", ...allMarkdownFiles.map(f => f.basename)];
             const values = ["CANCEL", ...allMarkdownFiles];
-            const chosenSource = await tp.system.suggester(displayNames, values, false, "Welche Notiz soll aufgeteilt werden?");
+            const chosenSource = await tp.system.suggester(displayNames, values, false, "Which note should be split?");
             if (chosenSource === "CANCEL" || chosenSource === undefined || chosenSource === null) {
-                new Notice("Abgebrochen: Vorgang abgebrochen.");
+                new Notice("Cancelled: Operation cancelled.");
                 return "";
             }
             sourceFile = chosenSource;
         }
 
         if (!sourceFile) {
-            new Notice("Abgebrochen: Keine Quelldatei gefunden oder ausgewählt!");
+            new Notice("Cancelled: No source file found or selected!");
             return "";
         }
 
         // 2. Load templates (start and end)
         const resolvedTmpl = await resolveTemplate(app, tp, options);
         if (resolvedTmpl.cancelled) {
-            new Notice("Abgebrochen: Vorgang abgebrochen.");
+            new Notice("Cancelled: Operation cancelled.");
             return "";
         }
         const { templateStart, templateEnd } = resolvedTmpl;
@@ -1905,7 +1905,7 @@ function createAtomicNotes(tp, options = {}) {
             templateFile: resolvedTmpl.templateFile || null,
             rawTemplateContent: resolvedTmpl.rawTemplateContent ?? null,
             splitConfig: resolvedTmpl.splitConfig || null,
-            templateName: resolvedTmpl.templateName || "Standard"
+            templateName: resolvedTmpl.templateName || "Default"
         };
 
         // 2b. Special templates for specific words
@@ -1948,12 +1948,12 @@ function createAtomicNotes(tp, options = {}) {
                 const tmpl = await resolveTemplate(app, tp, {
                     ...options,
                     templateFile: sepFile,
-                    promptTitle: `Welches separate Template soll für '${words.join(", ")}' genutzt werden?`,
+                    promptTitle: `Which separate template should be used for '${words.join(", ")}'?`,
                     skipPrompt: Boolean(options.skipPrompt || sepFile),
                     skipTemplatePrompt: Boolean(options.skipPrompt || sepFile)
                 });
                 if (tmpl.cancelled) {
-                    new Notice("Abgebrochen: Vorgang abgebrochen.");
+                    new Notice("Cancelled: Operation cancelled.");
                     return "";
                 }
                 specialTemplates.push({
@@ -1979,11 +1979,11 @@ function createAtomicNotes(tp, options = {}) {
             !options.skipPrompt
         ) {
             const wordsPrompt = await tp.system.prompt(
-                "Spezifische Wörter für separates Template (optional, kommagetrennt - Enter für keines):",
+                "Specific words for a separate template (optional, comma-separated - press Enter for none):",
                 ""
             );
             if (wordsPrompt === null) {
-                new Notice("Abgebrochen: Vorgang abgebrochen.");
+                new Notice("Cancelled: Operation cancelled.");
                 return "";
             }
             const words = parseWordList(wordsPrompt);
@@ -1999,11 +1999,11 @@ function createAtomicNotes(tp, options = {}) {
                         templateEnd: null,
                         templateStartFile: null,
                         templateEndFile: null,
-                        promptTitle: `Welches separate Template soll für '${currentWords.join(", ")}' genutzt werden?`
+                        promptTitle: `Which separate template should be used for '${currentWords.join(", ")}'?`
                     });
 
                     if (sepTmpl.cancelled) {
-                        new Notice("Abgebrochen: Vorgang abgebrochen.");
+                        new Notice("Cancelled: Operation cancelled.");
                         return "";
                     }
 
@@ -2020,28 +2020,28 @@ function createAtomicNotes(tp, options = {}) {
                     // Ask if user wants to add another template for other words
                     if (typeof tp.system.suggester === "function") {
                         const moreChoices = [
-                            "Nein, weiter [Standard]",
-                            "Ja, weitere Wörter & Template hinzufügen",
-                            "❌ Vorgang abbrechen"
+                            "No, continue [Default]",
+                            "Yes, add more words & template",
+                            "❌ Cancel"
                         ];
                         const moreValues = [false, true, "CANCEL"];
                         const moreChosen = await tp.system.suggester(
                             moreChoices,
                             moreValues,
                             false,
-                            "Möchtest du für weitere Wörter noch ein separates Template festlegen?"
+                            "Would you like to specify another separate template for more words?"
                         );
                         if (moreChosen === "CANCEL" || moreChosen === undefined || moreChosen === null) {
-                            new Notice("Abgebrochen: Vorgang abgebrochen.");
+                            new Notice("Cancelled: Operation cancelled.");
                             return "";
                         }
                         if (moreChosen === true) {
                             const nextWordsPrompt = await tp.system.prompt(
-                                "Gib weitere spezifische Wörter ein (kommagetrennt):",
+                                "Enter additional specific words (comma-separated):",
                                 ""
                             );
                             if (nextWordsPrompt === null) {
-                                new Notice("Abgebrochen: Vorgang abgebrochen.");
+                                new Notice("Cancelled: Operation cancelled.");
                                 return "";
                             }
                             const nextWords = parseWordList(nextWordsPrompt);
@@ -2072,12 +2072,12 @@ function createAtomicNotes(tp, options = {}) {
 
         if (existingTags.length === 0 && tp.system && !options.skipPrompt) {
             const allNotes = app.vault.getMarkdownFiles();
-            const displayAllNotes = ["(Kein Oberthema)", "❌ Vorgang abbrechen", ...allNotes.map(f => f.basename)];
+            const displayAllNotes = ["(No parent topic)", "❌ Cancel", ...allNotes.map(f => f.basename)];
             const values = ["NONE", "CANCEL", ...allNotes];
 
-            const chosenUp = await tp.system.suggester(displayAllNotes, values, false, "Welchem Oberthema sollen die erstellten Notes zugeordnet werden? (Optional)");
+            const chosenUp = await tp.system.suggester(displayAllNotes, values, false, "Which parent topic should the created notes be assigned to? (Optional)");
             if (chosenUp === "CANCEL" || chosenUp === undefined || chosenUp === null) {
-                new Notice("Abgebrochen: Vorgang abgebrochen.");
+                new Notice("Cancelled: Operation cancelled.");
                 return "";
             }
             if (chosenUp !== "NONE") {
@@ -2118,14 +2118,14 @@ function createAtomicNotes(tp, options = {}) {
         addCodeTag = Boolean(options.addAddedByCode);
     } else if (options.askCodeTag && tp.system) {
         const tagChoices = [
-            "Ohne Tag 'addedByCode' [Standard]",
-            "Mit Tag 'addedByCode'",
-            "❌ Vorgang abbrechen"
+            "Without tag 'addedByCode' [Default]",
+            "With tag 'addedByCode'",
+            "❌ Cancel"
         ];
         const tagValues = [false, true, "CANCEL"];
-        const chosenTag = await tp.system.suggester(tagChoices, tagValues, false, "Soll der Tag 'addedByCode' hinzugefügt werden?");
+        const chosenTag = await tp.system.suggester(tagChoices, tagValues, false, "Should the 'addedByCode' tag be added?");
         if (chosenTag === "CANCEL" || chosenTag === undefined || chosenTag === null) {
-            new Notice("Abgebrochen: Vorgang abgebrochen.");
+            new Notice("Cancelled: Operation cancelled.");
             return "";
         }
         addCodeTag = chosenTag;
@@ -2476,7 +2476,7 @@ function createAtomicNotes(tp, options = {}) {
     }
 
     if (notes.length === 0) {
-        new Notice("⚠️ Keine atomaren Notizen zum Erstellen gefunden.");
+        new Notice("⚠️ No atomic notes found to create.");
         return "";
     }
 
@@ -2518,8 +2518,8 @@ function createAtomicNotes(tp, options = {}) {
 
         const insertUnterthemen = options.insertUnterthemen !== false && options.addUnterthemen !== false;
         if (insertUnterthemen && (note.hasSubheadings || options.forceUnterthemen === true)) {
-            const hasUnterthemen = /^\s*#+\s+Unterthemen\b/m.test(fullText) ||
-                                   /^\s*#+\s+Unterthemen\b/m.test(currentTemplateEnd || "");
+            const hasUnterthemen = /^\s*#+\s+(?:Subtopics|Unterthemen)\b/im.test(fullText) ||
+                                   /^\s*#+\s+(?:Subtopics|Unterthemen)\b/im.test(currentTemplateEnd || "");
             if (!hasUnterthemen) {
                 const unterthemenBlock = (options.unterthemenBlock || buildUnterthemenBlock()).trimEnd();
                 if (note.preExistingBody) {
@@ -2620,7 +2620,7 @@ function createAtomicNotes(tp, options = {}) {
             }
             createdCount++;
         } catch (err) {
-            console.error(`Fehler beim Erstellen der Notiz '${note.path}':`, err);
+            console.error(`Error creating note '${note.path}':`, err);
         }
     }
 
@@ -2633,9 +2633,9 @@ function createAtomicNotes(tp, options = {}) {
 
     if (!options.silent) {
         if (typeof Notice !== "undefined") {
-            new Notice(`✅ ${createdCount} atomare Notizen erfolgreich erstellt!`);
+            new Notice(`✅ ${createdCount} atomic notes created successfully!`);
         } else {
-            console.log(`[Notice] ✅ ${createdCount} atomare Notizen erfolgreich erstellt!`);
+            console.log(`[Notice] ✅ ${createdCount} atomic notes created successfully!`);
         }
     }
 

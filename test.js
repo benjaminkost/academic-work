@@ -106,7 +106,7 @@ const lock = JSON.parse(fs.readFileSync(path.join(__dirname, "package-lock.json"
 const versions = JSON.parse(fs.readFileSync(path.join(__dirname, "versions.json"), "utf8"));
 assert.strictEqual(manifest.id, "academic-work");
 assert.strictEqual(manifest.name, "Academic Work");
-assert.strictEqual(manifest.version, "2.1.0");
+assert.strictEqual(manifest.version, "2.2.0");
 assert.strictEqual(pkg.version, manifest.version);
 assert.strictEqual(lock.version, manifest.version);
 assert.strictEqual(manifest.isDesktopOnly, false);
@@ -159,6 +159,14 @@ assert.strictEqual(typeof AcademicWorkPlugin, "function");
         "replace-up-link",
         "find-difficult-exercises"
     ]);
+
+    // Verify all command names are localized to English
+    for (const cmd of plugin._commands) {
+        assert(
+            !/[äöüßÄÖÜ]|\b(erstellen|öffnen|einfügen|verschieben|ersetzen|filtern|kopieren|Notizen|Aufgaben|Übersicht)\b/i.test(cmd.name),
+            `Command name still contains German text: ${cmd.name}`
+        );
+    }
 
     // Verify vault search was cleanly split out
     assert.strictEqual(AcademicWorkPlugin.cores.searchVault, undefined, "cores.searchVault must be removed");
@@ -354,7 +362,7 @@ Text
         summary: "Kurze Übersicht.",
         tree: sampleTree
     });
-    assert(compiledPdfMd.includes("## Zusammenfassung"));
+    assert(compiledPdfMd.includes("## Summary"));
     assert(compiledPdfMd.includes("- [[#1. Elektrostatik|1. Elektrostatik]] ([[Vektoranalysis]])"));
     assert(compiledPdfMd.includes("  - [[#1.1 Gaußscher Satz|1.1 Gaußscher Satz]]"));
     assert(compiledPdfMd.includes("[^1]: [[BuchA.pdf#page=10]]"));
@@ -449,7 +457,7 @@ Text
         linkFilters: [{ value: "Kurs Physik", negated: false }]
     });
     assert.strictEqual(exByFmLink.matchedNotesCount, 1);
-    assert.strictEqual(exByFmLink.matchedNotes[0].subtasks[0].label, "(Gesamte Notiz)");
+    assert.strictEqual(exByFmLink.matchedNotes[0].subtasks[0].label, "(Entire note)");
 
     // Sub-task-level tag filter (-ausgelassen excludes ONLY H 4.2 – c), keeping H 4.3!)
     const exWithoutAusgelassen = cores.findDifficultExercises.collectFilteredDifficultExercises(exIndex, {
@@ -500,12 +508,19 @@ Text
     assert(exMd.includes("- [ ] [[Uebung 4#H 4.2|H 4.2 – c)]]"));
     assert(exMd.includes("- [ ] [[Uebung 4|H 4.3]]"));
     assert(exMd.includes("## [[Altklausur 2023]]"));
-    assert(exMd.includes("- [ ] [[Altklausur 2023|(Gesamte Notiz)]]"));
+    assert(exMd.includes("- [ ] [[Altklausur 2023|(Entire note)]]"));
 
     // End-to-end note creation
     const exRun = await cores.findDifficultExercises(
         { app: exMockApp },
-        { skipPrompt: true, createNote: true, noteTitle: "Klausur-Wiederholung", useTimestamp: false }
+        {
+            exerciseNoteTag: "aufgaben",
+            difficultTaskTag: "schwer",
+            skipPrompt: true,
+            createNote: true,
+            noteTitle: "Klausur-Wiederholung",
+            useTimestamp: false
+        }
     );
     assert(exRun.file && exCreatedFiles.has("Klausur-Wiederholung.md"));
 
@@ -607,7 +622,7 @@ Text
 
     const updatedOverarching = lectureFileObj.content;
     assert(updatedOverarching.includes("Vorbemerkung[^1]."), "Footnote after \\end{cases}$$ in overarching preamble must renumber to [^1]");
-    assert(updatedOverarching.includes("# Unterthemen"), "Overarching note must contain # Unterthemen");
+    assert(updatedOverarching.includes("# Subtopics"), "Overarching note must contain # Subtopics");
     assert(!updatedOverarching.includes("![[Vorlesung.pdf#page=45]]"), "Transferred section with PDF embed must be removed cleanly");
 
     // 9b. chooseContentHeading distinguishes AFTER_METADATA vs Escape (null)
@@ -912,13 +927,13 @@ Text
     assert.strictEqual(pdfExportCalled, false, "createPdfFromTopics must NOT trigger PDF export dialog anymore");
     assert.strictEqual(bookRes.filePath, "Test-Buch.md", "Generated book note must be placed in the Vault root folder by default");
     const bookMd = bookRes.compiledContent;
-    assert(bookMd.includes("  - themenbuch"), "Frontmatter must use 'themenbuch' tag instead of 'export/pdf'");
+    assert(bookMd.includes("  - topic-book"), "Frontmatter must use 'topic-book' tag instead of 'export/pdf'");
     assert(!bookMd.includes("export/pdf"), "Frontmatter must not contain 'export/pdf'");
     assert(!bookMd.includes("<span id="), "Generated book note must not emit non-clickable HTML <span id> tags");
 
-    // Chapter 1 = Grundlagen & Voraussetzungen (direct requires only: Vektoranalysis included, transitive Lineare Algebra excluded, Kapitel B already in main tree -> not duplicated!)
-    assert(bookMd.includes("- [[#1. Grundlagen & Voraussetzungen|1. Grundlagen & Voraussetzungen]]"), "TOC must use native clickable Obsidian heading wikilinks");
-    assert(bookMd.includes("# 1. Grundlagen & Voraussetzungen"), "Direct requires must form Chapter 1 before main chapters");
+    // Chapter 1 = Foundations & Prerequisites (direct requires only: Vektoranalysis included, transitive Lineare Algebra excluded, Kapitel B already in main tree -> not duplicated!)
+    assert(bookMd.includes("- [[#1. Foundations & Prerequisites|1. Foundations & Prerequisites]]"), "TOC must use native clickable Obsidian heading wikilinks");
+    assert(bookMd.includes("# 1. Foundations & Prerequisites"), "Direct requires must form Chapter 1 before main chapters");
     assert(bookMd.includes("## 1.1 Vektoranalysis"), "External direct requires note must be rendered under Chapter 1");
     assert(!bookMd.includes("Matrizen und Vektoren."), "Transitive depth-2 requires (Lineare Algebra) must NOT be included");
     assert(bookMd.includes("# 2. Kapitel A"), "Main chapters must start at 2. when requires chapter is present");
@@ -927,21 +942,21 @@ Text
     // Zero redundancies: Maxwell-Gleichungen rendered once, cross-referenced on second branch
     const maxwellOccurrences = (bookMd.match(/EINMALIGER_MAXWELL_TEXT/g) || []).length;
     assert.strictEqual(maxwellOccurrences, 1, "Shared note with multiple up: parents must only be rendered once");
-    assert(bookMd.includes("→ *Siehe Abschnitt [[#2.1 Maxwell-Gleichungen|2.1 Maxwell-Gleichungen]].*"), "Second occurrence must be a clickable native Obsidian heading wikilink");
+    assert(bookMd.includes("→ *See section [[#2.1 Maxwell-Gleichungen|2.1 Maxwell-Gleichungen]].*"), "Second occurrence must be a clickable native Obsidian heading wikilink");
 
     // Depth limit = 2: level-3 child (Tiefes Detail) must be excluded
     assert(!bookMd.includes("TIEFE_3_INHALT"), "maxDepth: 2 must exclude level-3 descendants");
 
-    // Quellen only at the very end, deduplicated, with renumbered footnotes
-    const quellenMatches = bookMd.match(/^#+\s+Quellen\b/gm) || [];
-    assert.strictEqual(quellenMatches.length, 1, "There must be exactly ONE '# Quellen' section at the very end");
-    const quellenIdx = bookMd.indexOf("# Quellen");
-    assert(quellenIdx > bookMd.indexOf("# 3. Kapitel B"), "'# Quellen' must appear after the last chapter");
-    assert(bookMd.includes("- [[#Quellen|Quellen]]"), "TOC must contain clickable native wikilink to '# Quellen'");
+    // Sources only at the very end, deduplicated, with renumbered footnotes
+    const quellenMatches = bookMd.match(/^#+\s+Sources\b/gm) || [];
+    assert.strictEqual(quellenMatches.length, 1, "There must be exactly ONE '# Sources' section at the very end");
+    const quellenIdx = bookMd.indexOf("# Sources");
+    assert(quellenIdx > bookMd.indexOf("# 3. Kapitel B"), "'# Sources' must appear after the last chapter");
+    assert(bookMd.includes("- [[#Sources|Sources]]"), "TOC must contain clickable native wikilink to '# Sources'");
     const stdWerkCount = (bookMd.slice(quellenIdx).match(/Standardwerk\.pdf/g) || []).length;
-    assert.strictEqual(stdWerkCount, 1, "Identical sources across notes must be deduplicated in '# Quellen'");
-    assert(bookMd.slice(quellenIdx).includes("[^1]: [[VektorBuch.pdf#page=5]]"), "Renumbered footnote 1 must be in '# Quellen'");
-    assert(bookMd.slice(quellenIdx).includes("[^2]: [[MaxwellSkript.pdf#page=12]]"), "Renumbered footnote 2 must be in '# Quellen'");
+    assert.strictEqual(stdWerkCount, 1, "Identical sources across notes must be deduplicated in '# Sources'");
+    assert(bookMd.slice(quellenIdx).includes("[^1]: [[VektorBuch.pdf#page=5]]"), "Renumbered footnote 1 must be in '# Sources'");
+    assert(bookMd.slice(quellenIdx).includes("[^2]: [[MaxwellSkript.pdf#page=12]]"), "Renumbered footnote 2 must be in '# Sources'");
 
     // Excluded headings setting: 'Übungsaufgaben' + nested 'Teilaufgabe a' stripped, subsequent 'Fazit' kept!
     assert(!bookMd.includes("Übungsaufgaben"), "Excluded heading 'Übungsaufgaben' must be stripped from Topic Book");

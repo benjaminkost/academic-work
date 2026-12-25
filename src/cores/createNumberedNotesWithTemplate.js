@@ -2,17 +2,18 @@
  * Templater User Script: createNumberedNotesWithTemplate
  *
  * Creates multiple notes based on a user-selected template, where the note title
- * is enumerated using a pattern such as "Name {fortlaufende Nummer}" and a start/end number.
+ * is enumerated using a pattern such as "Exercise {n}" (or "Name {fortlaufende Nummer}") and a start/end number.
  *
  * Examples:
- *   - Pattern "Aufgabe {fortlaufende Nummer}", Start 1, End 5 -> "Aufgabe 1", "Aufgabe 2", ...
- *   - Pattern "Übungsblatt {n}", Start "01", End "03" -> "Übungsblatt 01", "Übungsblatt 02", "Übungsblatt 03"
- *   - Pattern "Kapitel {0n}", Start 1, End 3 -> "Kapitel 01", "Kapitel 02", "Kapitel 03"
- *   - Pattern "Übungsblatt 01", Start 1, End 3 -> "Übungsblatt 01", "Übungsblatt 02", "Übungsblatt 03"
- *   - Pattern "Aufgabe", Start 1, End 3 -> "Aufgabe 1", "Aufgabe 2", "Aufgabe 3"
+ *   - Pattern "Exercise {n}", Start 1, End 5 -> "Exercise 1", "Exercise 2", ...
+ *   - Pattern "Worksheet {n}", Start "01", End "03" -> "Worksheet 01", "Worksheet 02", "Worksheet 03"
+ *   - Pattern "Chapter {0n}", Start 1, End 3 -> "Chapter 01", "Chapter 02", "Chapter 03"
+ *   - Pattern "Worksheet 01", Start 1, End 3 -> "Worksheet 01", "Worksheet 02", "Worksheet 03"
+ *   - Pattern "Exercise", Start 1, End 3 -> "Exercise 1", "Exercise 2", "Exercise 3"
+ *   - Pattern "Aufgabe {fortlaufende Nummer}", Start 1, End 3 -> "Aufgabe 1", "Aufgabe 2", "Aufgabe 3" (legacy placeholder still supported)
  *
  * Features:
- *   - Generates notes with exact name "Name {fortlaufende Nummer}" (timestamp prefix optional, default: false)
+ *   - Generates notes with exact name matching the pattern (timestamp prefix optional, default: false)
  *   - Resolves Templater title and date placeholders
  *   - Optionally links to a chosen parent topic (up:)
  *   - Optional addedByCode tag (default: false)
@@ -45,7 +46,7 @@ function generateNumberedTitles(patternInput, startInput, endInput, countInput) 
             detectedPadLength = phContent.length; // e.g. "0n" -> 2, "00n" -> 3
         }
     } else {
-        // Check if trailing number in pattern, e.g. "Übungsblatt 01"
+        // Check if trailing number in pattern, e.g. "Worksheet 01"
         const trailingMatch = pattern.match(/^(.*?)(\d+)$/);
         if (trailingMatch) {
             defaultStart = parseInt(trailingMatch[2], 10);
@@ -209,46 +210,46 @@ async function createNumberedNotesWithTemplate(tp, options = {}) {
                 .filter(f => f.path.startsWith("Templates/"));
         }
         if (templateFiles.length === 0) {
-            if (typeof Notice !== "undefined") new Notice(`Keine Templates in '${templateFolder}' gefunden.`);
+            if (typeof Notice !== "undefined") new Notice(`No templates found in '${templateFolder}'.`);
             return;
         }
         if (tp.system) {
             const displayNames = templateFiles.map(f =>
                 f.path.replace(/\.md$/, "").replace(/^Templates\/(Template Notes\/)?/, "")
             );
-            templateFile = await tp.system.suggester(displayNames, templateFiles, false, "Welches Template möchtest du nutzen?");
+            templateFile = await tp.system.suggester(displayNames, templateFiles, false, "Which template would you like to use?");
         }
         if (!templateFile) {
-            if (typeof Notice !== "undefined") new Notice("Abgebrochen: Kein Template ausgewählt.");
+            if (typeof Notice !== "undefined") new Notice("Cancelled: No template selected.");
             return;
         }
     }
 
-    const templateName = isBlankMode ? "Leere Notiz" : templateFile.basename;
+    const templateName = isBlankMode ? "Blank Note" : templateFile.basename;
     const templateContent = isBlankMode ? "" : await app.vault.read(templateFile);
 
-    // 2. Name pattern prompt (e.g. "Aufgabe {fortlaufende Nummer}" or "Übungsblatt {n}")
+    // 2. Name pattern prompt (e.g. "Exercise {n}", "Chapter {0n}", or "Name {fortlaufende Nummer}")
     let patternInput = options.pattern || options.baseTitle;
     if (!patternInput && tp.system) {
         patternInput = await tp.system.prompt(
-            `Template '${templateName}' geladen. Gib das Namensmuster ein (z. B. 'Name {fortlaufende Nummer}' oder 'Aufgabe {n}'):`,
-            "Name {fortlaufende Nummer}"
+            `Template '${templateName}' loaded. Enter the naming pattern (e.g. 'Exercise {n}', 'Chapter {0n}', or 'Name {fortlaufende Nummer}'):`,
+            "Exercise {n}"
         );
     }
 
     if (!patternInput || !patternInput.trim()) {
-        if (typeof Notice !== "undefined") new Notice("Abgebrochen: Kein Name eingegeben.");
+        if (typeof Notice !== "undefined") new Notice("Cancelled: No name entered.");
         return;
     }
 
     // 3. Start number prompt
     let startInput = options.startNum;
     if (startInput === undefined && tp.system) {
-        startInput = await tp.system.prompt("Startnummer:", "1");
+        startInput = await tp.system.prompt("Start number:", "1");
     }
 
     if (startInput === null || startInput === undefined || String(startInput).trim() === "") {
-        if (typeof Notice !== "undefined") new Notice("Abgebrochen: Keine Startnummer eingegeben.");
+        if (typeof Notice !== "undefined") new Notice("Cancelled: No start number entered.");
         return;
     }
 
@@ -256,17 +257,17 @@ async function createNumberedNotesWithTemplate(tp, options = {}) {
     let endInput = options.endNum;
     if (endInput === undefined && options.count === undefined && tp.system) {
         const defaultEnd = String(parseInt(startInput, 10) + 4 || 5);
-        endInput = await tp.system.prompt("Endnummer:", defaultEnd);
+        endInput = await tp.system.prompt("End number:", defaultEnd);
     }
 
     if (endInput === null && options.count === undefined) {
-        if (typeof Notice !== "undefined") new Notice("Abgebrochen: Keine Endnummer eingegeben.");
+        if (typeof Notice !== "undefined") new Notice("Cancelled: No end number entered.");
         return;
     }
 
     const titles = generateNumberedTitles(patternInput, startInput, endInput, options.count);
     if (titles.length === 0) {
-        if (typeof Notice !== "undefined") new Notice("Abgebrochen: Ungültiger Bereich oder ungültiger Name.");
+        if (typeof Notice !== "undefined") new Notice("Cancelled: Invalid range or invalid name.");
         return;
     }
 
@@ -274,13 +275,13 @@ async function createNumberedNotesWithTemplate(tp, options = {}) {
     let upTopic = options.upTopic;
     if (upTopic === undefined && tp.system) {
         const allNotes = app.vault.getMarkdownFiles();
-        const displayAllNotes = ["(Kein Oberthema)", ...allNotes.map(f => f.basename)];
+        const displayAllNotes = ["(No parent topic)", ...allNotes.map(f => f.basename)];
         const values = [null, ...allNotes];
-        upTopic = await tp.system.suggester(displayAllNotes, values, false, "Welchem Oberthema sollen die erstellten Notes zugeordnet werden? (Optional)");
+        upTopic = await tp.system.suggester(displayAllNotes, values, false, "Which parent topic should the created notes be assigned to? (Optional)");
     }
 
     // 6. Config options
-    const useTimestamp = options.useTimestamp === true; // Default false: notes are named exactly "Name {fortlaufende Nummer}"
+    const useTimestamp = options.useTimestamp === true; // Default false: notes are named exactly "Exercise {n}"
     const addTag = options.addTag === true;             // Default false: addedByCode is optional and disabled by default
 
     // 7. Note creation loop
@@ -357,12 +358,12 @@ async function createNumberedNotesWithTemplate(tp, options = {}) {
             }
             createdCount++;
         } catch (error) {
-            console.error(`Fehler beim Erstellen von ${fileName}:`, error);
+            console.error(`Error creating ${fileName}:`, error);
         }
     }
 
     if (typeof Notice !== "undefined") {
-        new Notice(`${createdCount} Notizen ('${titles[0]}' bis '${titles[titles.length - 1]}') erstellt.`);
+        new Notice(`Created ${createdCount} ${createdCount === 1 ? "note" : "notes"} ('${titles[0]}' to '${titles[titles.length - 1]}').`);
     }
     return "";
 }
